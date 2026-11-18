@@ -28,16 +28,13 @@ namespace ArchUnitNETTests.Loader
             )
             .Build();
 
-        private static string RepoRoot =>
-            AppDomain.CurrentDomain.BaseDirectory[
-                ..AppDomain.CurrentDomain.BaseDirectory.IndexOf(
-                    @"ArchUnitNETTests",
-                    StringComparison.InvariantCulture
-                )
-            ];
-
-        private static string FilteredDirectoryLoaderTestAssemblyDir =>
-            Path.Combine(RepoRoot, "TestAssemblies", "FilteredDirectoryLoaderTestAssembly");
+        /// <summary>
+        /// The build copies FilteredDirectoryLoaderTestAssembly to this directory of the test
+        /// output (see ArchUnitNETTests.csproj). Outdated or other builds of the assembly in
+        /// its project directory are never loaded.
+        /// </summary>
+        internal static string FilteredDirectoryLoaderTestAssemblyDir =>
+            Path.Combine(AppContext.BaseDirectory, "FilteredDirectoryLoaderTestAssembly");
 
         /// <summary>
         /// DerivedAttribute extends BaseAttribute from the unavailable assembly. Whether

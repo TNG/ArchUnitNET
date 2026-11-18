@@ -57,6 +57,26 @@
   <ItemGroup>
     <Folder Include="Fluent\Syntax\Elements\Snapshots\" />
   </ItemGroup>
+  <!--
+    The loader tests load FilteredDirectoryLoaderTestAssembly from a directory. Copy the output
+    of the current build into a directory of its own, so that the tests never pick up builds of
+    other configurations or outdated builds, or the reference assemblies in obj.
+  -->
+  <Target Name="CopyFilteredDirectoryLoaderTestAssembly" AfterTargets="Build">
+    <MSBuild
+      Projects="..\TestAssemblies\FilteredDirectoryLoaderTestAssembly\FilteredDirectoryLoaderTestAssembly.csproj"
+      Targets="GetTargetPath"
+    >
+      <Output TaskParameter="TargetOutputs" ItemName="FilteredDirectoryLoaderTestAssemblyFile" />
+    </MSBuild>
+    <Copy
+      SourceFiles="@(FilteredDirectoryLoaderTestAssemblyFile)"
+      DestinationFolder="$(OutDir)FilteredDirectoryLoaderTestAssembly"
+      SkipUnchangedFiles="true"
+    >
+      <Output TaskParameter="DestinationFiles" ItemName="FileWrites" />
+    </Copy>
+  </Target>
   <!-- Windows-only C++/CLI dependency -->
   <ItemGroup Condition="'$(OS)' == 'Windows_NT'">
     <None Update="Dependencies\cpplib\CppDllTest.dll">
