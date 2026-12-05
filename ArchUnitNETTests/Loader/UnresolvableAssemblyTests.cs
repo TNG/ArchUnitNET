@@ -10,7 +10,7 @@ using Xunit;
 namespace ArchUnitNETTests.Loader
 {
     /// <summary>
-    /// Tests that loader code handles assemblies whose dependencies cannot be resolved
+    /// Tests that the loader handles assemblies whose dependencies cannot be resolved
     /// (e.g. when a referenced assembly is not present in the output directory).
     ///
     /// FilteredDirectoryLoaderTestAssembly references FilteredDirectoryUnavailableTypesAssembly,
@@ -131,18 +131,12 @@ namespace ArchUnitNETTests.Loader
         /// <summary>
         /// End-to-end check that <see cref="ArchLoader" /> can load and build an architecture
         /// from FilteredDirectoryLoaderTestAssembly, including its direct dependencies,
-        /// when one of those dependencies (FilteredDirectoryUnavailableTypesAssembly) cannot be
-        /// resolved. That assembly is not copied to the output directory (Private=False), so
-        /// base types such as BaseAttribute and member and field references into it cannot
-        /// be resolved during loading.
+        /// when one of those dependencies cannot be resolved.
         ///
         /// The test passes if loading and building finish without throwing an exception.
-        ///
-        /// Exercises <see cref="ArchLoader.LoadFilteredDirectoryIncludingDependencies" /> →
-        /// ... → <see cref="DotNetCoreAssemblyResolver.Resolve(Mono.Cecil.AssemblyNameReference, Mono.Cecil.ReaderParameters)"/>
         /// </summary>
         [Fact]
-        public void ArchLoader_HandlesFallbackToDefaultAssemblyResolverForUnavailableAssemblyWithoutException()
+        public void ArchLoader_HandlesUnavailableAssemblyWithoutException()
         {
             var assemblyDir = FilteredDirectoryLoaderTestAssemblyDir;
             Assert.True(
@@ -158,6 +152,8 @@ namespace ArchUnitNETTests.Loader
                     SearchOption.AllDirectories
                 )
                 .Build();
+
+            Assert.NotEmpty(architecture.Types);
         }
 
         private static IType GetLoadedType(string name)

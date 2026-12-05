@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Linq;
 using ArchUnitNET.Domain;
+using ArchUnitNET.Domain.Dependencies;
 using ArchUnitNET.Domain.Extensions;
 using ArchUnitNET.Loader;
 using ArchUnitNET.xUnit;
@@ -69,6 +70,35 @@ namespace ArchUnitNETTests.Domain
             Assert.Contains(_classWithTypeParameterAttribute, argumentValues);
             Assert.Contains(_classWithArrayParameterAttribute, argumentValues);
             Assert.Contains(_classWithMixedParameterAttribute, argumentValues);
+        }
+
+        [Fact]
+        public void TypeArgumentForObjectParameterCreatesTypeDependency()
+        {
+            var target = Architecture.GetClassOfType(typeof(AttributeArgumentTarget));
+            var dependencies = Architecture
+                .GetClassOfType(typeof(ClassWithTypeArgumentForObjectParameter))
+                .Dependencies.OfType<TypeReferenceDependency>();
+
+            Assert.Contains(dependencies, dependency => Equals(dependency.Target, target));
+        }
+
+        [Fact]
+        public void ValuesInObjectArrayArgumentsAreUnwrapped()
+        {
+            var target = Architecture.GetClassOfType(typeof(AttributeArgumentTarget));
+            var values = (object[])
+                Architecture
+                    .GetClassOfType(typeof(ClassWithObjectArrayArgument))
+                    .AttributeInstances.Single()
+                    .AttributeArguments.Single()
+                    .Value;
+
+            Assert.Equal(4, values.Length);
+            Assert.Equal(1, values[0]);
+            Assert.Equal("a", values[1]);
+            Assert.Equal(target, ((ITypeInstance<IType>)values[2]).Type);
+            Assert.Equal(new object[] { 2, 3 }, values[3]);
         }
 
         [Fact]
@@ -176,4 +206,12 @@ namespace ArchUnitNETTests.Domain
 
     [AttributeWithObjectParameter((uint)10, Type2 = true, Type3 = "test")]
     internal class ClassWithMixedParameterAttribute { }
+
+    internal class AttributeArgumentTarget { }
+
+    [AttributeWithObjectParameter(typeof(AttributeArgumentTarget))]
+    internal class ClassWithTypeArgumentForObjectParameter { }
+
+    [AttributeWithObjectParameter(1, "a", typeof(AttributeArgumentTarget), new[] { 2, 3 })]
+    internal class ClassWithObjectArrayArgument { }
 }

@@ -40,6 +40,18 @@ namespace ArchUnitNETTests.Domain.Dependencies.Types
             Assert.Single(genericArgumentsOfImplementedInterface);
             Assert.Contains(_genericType, genericArgumentsOfImplementedInterface);
         }
+
+        [Fact]
+        public void ClassDependsOnGenericArgumentOfImplementedInterface()
+        {
+            var genericArgumentDependency = _genericInterfaceImplementation
+                .Dependencies.OfType<GenericArgumentTypeDependency>()
+                .Single();
+
+            Assert.Equal(_genericType, genericArgumentDependency.Target);
+            Assert.True(_genericInterfaceImplementation.DependsOnType(_genericType.FullName));
+            Assert.Contains(genericArgumentDependency, _genericType.BackwardsDependencies);
+        }
     }
 
     public interface IGenericInterface<TGenericType> { }

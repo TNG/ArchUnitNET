@@ -614,8 +614,8 @@ namespace ArchUnitNETTests.Domain.PlantUml
         }
 
         /// <summary>
-        /// GetObjects returns slices in Mono.Cecil's type-table order, which is deterministic
-        /// per build but not contractually stable across Cecil or runtime upgrades. Sorting by
+        /// GetObjects returns slices in the order of the metadata type table, which is deterministic
+        /// per build but not contractually stable across compiler or runtime upgrades. Sorting by
         /// description keeps the node and dependency order in the snapshots below stable
         /// regardless of that traversal order.
         /// </summary>

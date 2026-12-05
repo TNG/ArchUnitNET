@@ -7,16 +7,29 @@ namespace ArchUnitNET.Domain.Dependencies
     {
         // ReSharper disable once SuggestBaseTypeForParameter
         public AccessFieldDependency(IMember originMember, FieldMember accessedField)
+            : this(originMember, accessedField, Enumerable.Empty<GenericArgument>()) { }
+
+        /// <param name="originMember">The member that accesses the field.</param>
+        /// <param name="accessedField">The accessed field.</param>
+        /// <param name="declaringTypeGenericArguments">
+        /// The generic arguments of the type the field is accessed on, e.g. <c>int</c> for an
+        /// access to <c>Holder&lt;int&gt;.Field</c>.
+        /// </param>
+        public AccessFieldDependency(
+            IMember originMember,
+            FieldMember accessedField,
+            IEnumerable<GenericArgument> declaringTypeGenericArguments
+        )
         {
             OriginMember = originMember;
             TargetMember = accessedField;
+            TargetGenericArguments = declaringTypeGenericArguments;
         }
 
         public IMember OriginMember { get; }
         public IMember TargetMember { get; }
 
-        public IEnumerable<GenericArgument> TargetGenericArguments =>
-            Enumerable.Empty<GenericArgument>();
+        public IEnumerable<GenericArgument> TargetGenericArguments { get; }
         public IEnumerable<GenericArgument> TargetMemberGenericArguments =>
             Enumerable.Empty<GenericArgument>();
 
@@ -41,10 +54,11 @@ namespace ArchUnitNET.Domain.Dependencies
             return obj.GetType() == GetType() && Equals((AccessFieldDependency)obj);
         }
 
-        private bool Equals(IMemberMemberDependency other)
+        private bool Equals(AccessFieldDependency other)
         {
             return Equals(TargetMember, other.TargetMember)
-                && Equals(OriginMember, other.OriginMember);
+                && Equals(OriginMember, other.OriginMember)
+                && TargetGenericArguments.SequenceEqual(other.TargetGenericArguments);
         }
 
         public override int GetHashCode()

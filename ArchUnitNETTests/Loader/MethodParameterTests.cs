@@ -6,7 +6,7 @@ using static ArchUnitNETTests.StaticTestArchitectures;
 
 namespace ArchUnitNETTests.Loader
 {
-    public class MonoCecilMemberExtensionsTests
+    public class MethodParameterTests
     {
         private static readonly Architecture LoaderTestArchitecture =
             StaticTestArchitectures.LoaderTestArchitecture;

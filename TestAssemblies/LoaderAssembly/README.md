@@ -3,7 +3,7 @@
 Example types for the loader tests in ArchUnitNETTests, one namespace per topic:
 
 - `LoaderNamespace.AssemblyCopies`: `AssemblyFileTests`
-- `LoaderNamespace.FunctionPointers`: `FunctionPointerTests`
+- `LoaderNamespace.FunctionPointers`: `FunctionPointerTests`, `MemberMetadataTests`
 - `LoaderNamespace.ResolvedReferences`: `ResolvedReferenceTests`
 
 The assembly references `ClassAssembly`, so that the examples in

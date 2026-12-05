@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.Runtime.CompilerServices;
+using System.Reflection;
 using ArchUnitNET.Domain;
+using ArchUnitNET.Loader.Metadata;
+using ArchUnitNET.Loader.Metadata.Members;
+using ArchUnitNET.Loader.Metadata.Types;
 using JetBrains.Annotations;
-using Mono.Cecil;
 using static ArchUnitNET.Domain.Visibility;
+using Assembly = ArchUnitNET.Domain.Assembly;
 using Attribute = ArchUnitNET.Domain.Attribute;
 using Enum = ArchUnitNET.Domain.Enum;
 using GenericParameter = ArchUnitNET.Domain.GenericParameter;
@@ -13,28 +15,49 @@ using GenericParameter = ArchUnitNET.Domain.GenericParameter;
 namespace ArchUnitNET.Loader
 {
     /// <summary>
-    /// Resolves Mono.Cecil type, method, and field references into cached domain objects.
-    /// Creates and deduplicates <see cref="IType"/>, <see cref="MethodMember"/>,
-    /// <see cref="FieldMember"/>, <see cref="Assembly"/>, and <see cref="Namespace"/>
-    /// instances. Passed into every load-task phase as the single source of truth for
-    /// domain object resolution.
+    /// Creates and caches the domain objects (<see cref="IType"/>, <see cref="MethodMember"/>,
+    /// <see cref="FieldMember"/>, <see cref="Assembly"/>, <see cref="Namespace"/>) for the
+    /// ids of the <see cref="MetadataStore"/>. Every id maps to exactly one domain object,
+    /// which is looked up by array index.
     /// </summary>
-    internal class DomainResolver
+    internal sealed class DomainResolver
     {
+        private static readonly List<int> NoArrayDimensions = new List<int>();
+        private static readonly List<GenericArgument> NoGenericArguments =
+            new List<GenericArgument>();
+
+        private readonly MetadataStore _metadata;
+        private readonly TypeReferenceReader _typeReferences;
+
         private readonly Dictionary<string, Assembly> _assemblies =
             new Dictionary<string, Assembly>();
 
         private readonly Dictionary<string, Namespace> _namespaces =
             new Dictionary<string, Namespace>();
 
-        private readonly Dictionary<string, ITypeInstance<IType>> _allTypes =
-            new Dictionary<string, ITypeInstance<IType>>();
+        private readonly List<IType> _types = new List<IType>();
 
-        private readonly Dictionary<string, MethodMemberInstance> _allMethods =
-            new Dictionary<string, MethodMemberInstance>();
+        // Indexed by type reference.
+        private ITypeInstance<IType>[] _typeInstances = new ITypeInstance<IType>[1 << 12];
+        private GenericArgument[] _genericArguments = new GenericArgument[1 << 10];
 
-        private readonly Dictionary<string, FieldMember> _allFields =
-            new Dictionary<string, FieldMember>();
+        // Indexed by method reference id / call target id / field reference id.
+        private MethodMemberInstance[] _methods = new MethodMemberInstance[1 << 12];
+        private MethodMemberInstance[] _methodInstances = new MethodMemberInstance[1 << 10];
+        private FieldMember[] _fields = new FieldMember[1 << 12];
+
+        // Indexed by property definition id.
+        private PropertyMember[] _properties = new PropertyMember[1 << 10];
+
+        // Indexed by type definition id: true for the types that are loaded (as opposed to
+        // only being referenced).
+        private bool[] _loadedTypes = new bool[1 << 12];
+
+        public DomainResolver(MetadataStore metadata)
+        {
+            _metadata = metadata;
+            _typeReferences = metadata.TypeReferences;
+        }
 
         /// <summary>
         /// All assemblies that have been created or cached.
@@ -47,9 +70,30 @@ namespace ArchUnitNET.Loader
         public IEnumerable<Namespace> Namespaces => _namespaces.Values;
 
         /// <summary>
-        /// All types that have been created or cached.
+        /// All types that have been created, in creation order.
         /// </summary>
-        public IEnumerable<ITypeInstance<IType>> Types => _allTypes.Values;
+        public IEnumerable<IType> Types => _types;
+
+        /// <summary>
+        /// Marks a type definition as loaded, so that its domain type is not created as a stub.
+        /// Must be called before the type is first resolved.
+        /// </summary>
+        internal void MarkAsLoaded(TypeDefinitionId typeId)
+        {
+            var index = typeId.Value;
+            if (index >= _loadedTypes.Length)
+            {
+                Array.Resize(ref _loadedTypes, Math.Max(_loadedTypes.Length * 2, index + 1));
+            }
+
+            _loadedTypes[index] = true;
+        }
+
+        private bool IsLoaded(TypeDefinitionId typeId)
+        {
+            var index = typeId.Value;
+            return index < _loadedTypes.Length && _loadedTypes[index];
+        }
 
         /// <summary>
         /// Returns the existing <see cref="Assembly"/> for the given full name, or creates
@@ -93,338 +137,340 @@ namespace ArchUnitNET.Loader
             return ns;
         }
 
-        /// <summary>
-        /// Returns (or creates and caches) a type instance for the given type reference.
-        /// Used during type discovery in <see cref="ArchBuilder.LoadTypesForModule"/>.
-        /// </summary>
-        [NotNull]
-        internal ITypeInstance<IType> GetOrCreateTypeInstanceFromTypeReference(
-            TypeReference typeReference
-        )
-        {
-            return GetOrCreateTypeInstanceFromTypeReference(typeReference, false);
-        }
+        // ── Types ───────────────────────────────────────────────────────────
 
         /// <summary>
-        /// Returns (or creates and caches) a stub type instance for the given type reference.
-        /// Used by load task phases when resolving dependency targets that may not have
-        /// been discovered during module loading.
+        /// Returns (or creates and caches) the type instance for a type reference.
         /// </summary>
         [NotNull]
-        internal ITypeInstance<IType> GetOrCreateStubTypeInstanceFromTypeReference(
-            TypeReference typeReference
-        )
+        internal ITypeInstance<IType> GetTypeInstance(TypeReferenceId typeReference)
         {
-            return GetOrCreateTypeInstanceFromTypeReference(typeReference, true);
+            if (typeReference.Value < _typeInstances.Length)
+            {
+                var existing = _typeInstances[typeReference.Value];
+                if (existing != null)
+                {
+                    return existing;
+                }
+            }
+
+            switch (_typeReferences.Kind(typeReference))
+            {
+                case TypeReferenceKind.Definition:
+                    return CreateTypeFromDefinition(typeReference);
+                case TypeReferenceKind.Unresolved:
+                    return Register(typeReference, CreateUnavailableType(typeReference));
+                case TypeReferenceKind.TypeParameter:
+                case TypeReferenceKind.MethodParameter:
+                    return CreateGenericParameter(typeReference);
+                case TypeReferenceKind.UnboundTypeParameter:
+                case TypeReferenceKind.UnboundMethodParameter:
+                    return Register(typeReference, CreateUnboundGenericParameter(typeReference));
+                case TypeReferenceKind.SzArray:
+                case TypeReferenceKind.Array:
+                    return Register(typeReference, CreateArrayInstance(typeReference));
+                case TypeReferenceKind.GenericInstance:
+                    return Register(typeReference, CreateGenericInstance(typeReference));
+                case TypeReferenceKind.FunctionPointer:
+                    return Register(typeReference, CreateFunctionPointer(typeReference));
+                default:
+                    // By-reference, pointer, pinned and modified types are represented by
+                    // their innermost element type.
+                    return Register(
+                        typeReference,
+                        GetTypeInstance(_typeReferences.InnermostElement(typeReference))
+                    );
+            }
         }
 
-        private ITypeInstance<IType> GetOrCreateTypeInstanceFromTypeReference(
-            TypeReference typeReference,
-            bool isStub
-        )
+        /// <summary>
+        /// The type reference whose type instance <see cref="GetTypeInstance"/> returns for
+        /// <paramref name="typeReference"/>. Two type references share a type instance exactly if they
+        /// have the same canonical type reference.
+        /// </summary>
+        internal TypeReferenceId CanonicalTypeReference(TypeReferenceId typeReference)
         {
-            if (typeReference.IsGenericParameter)
+            switch (_typeReferences.Kind(typeReference))
             {
-                return GetOrCreateGenericParameterTypeInstanceFromTypeReference(typeReference);
+                case TypeReferenceKind.ByReference:
+                case TypeReferenceKind.Pointer:
+                case TypeReferenceKind.Pinned:
+                case TypeReferenceKind.RequiredModifier:
+                case TypeReferenceKind.OptionalModifier:
+                    return _typeReferences.InnermostElement(typeReference);
+                default:
+                    return typeReference;
             }
-            if (typeReference.IsArray)
-            {
-                return GetOrCreateArrayTypeInstanceFromTypeReference(typeReference);
-            }
-            if (typeReference.IsGenericInstance)
-            {
-                return GetOrCreateGenericInstanceTypeInstanceFromTypeReference(typeReference);
-            }
-            if (
-                typeReference.IsByReference
-                || typeReference.IsPointer
-                || typeReference.IsPinned
-                || typeReference.IsRequiredModifier
-            )
-            {
-                return GetOrCreateTypeInstanceFromTypeReference(
-                    typeReference.GetElementType(),
-                    isStub
-                );
-            }
-            if (typeReference is FunctionPointerType functionPointerType)
-            {
-                return GetOrCreateFunctionPointerTypeInstanceFromTypeReference(functionPointerType);
-            }
-            if (typeReference is TypeDefinition typeDefinition)
-            {
-                return GetOrCreateTypeInstanceFromTypeDefinition(typeDefinition, isStub);
-            }
-
-            TypeDefinition resolvedTypeDefinition;
-            try
-            {
-                resolvedTypeDefinition = typeReference.Resolve();
-            }
-            catch (AssemblyResolutionException e)
-            {
-                throw new ArchLoaderException(
-                    $"Could not resolve type {typeReference.FullName}",
-                    e
-                );
-            }
-
-            if (resolvedTypeDefinition == null)
-            {
-                // When assemblies are loaded by path, there are cases where a dependent type cannot be resolved because
-                // the assembly dependency is not loaded in the current application domain. In this case, we create a
-                // stub type.
-                return GetOrCreateUnavailableTypeFromTypeReference(typeReference);
-            }
-            return GetOrCreateTypeInstanceFromTypeDefinition(resolvedTypeDefinition, isStub);
         }
 
-        private ITypeInstance<IType> GetOrCreateGenericParameterTypeInstanceFromTypeReference(
-            TypeReference typeReference
-        )
+        private ITypeInstance<IType> CreateTypeFromDefinition(TypeReferenceId typeReference)
         {
-            var genericParameter = (Mono.Cecil.GenericParameter)typeReference;
-            var declarerIsMethod = genericParameter.Type == GenericParameterType.Method;
-            var declarerFullName = declarerIsMethod
-                ? genericParameter.DeclaringMethod.BuildFullName()
-                : genericParameter.DeclaringType.BuildFullName();
-            var declaringTypeAssemblyName = declarerIsMethod
-                ? genericParameter.DeclaringMethod.DeclaringType.Module.Assembly.FullName
-                : genericParameter.DeclaringType.Module.Assembly.FullName;
-            var assemblyQualifiedName = System.Reflection.Assembly.CreateQualifiedName(
-                declaringTypeAssemblyName,
-                $"{declarerFullName}+<{genericParameter.Name}>"
+            var typeId = _typeReferences.DefinitionId(typeReference);
+            var fixedBufferElementReference = _metadata.Types.GetFixedBufferElementReference(
+                typeId
             );
-            if (_allTypes.TryGetValue(assemblyQualifiedName, out var existingTypeInstance))
+            if (!fixedBufferElementReference.IsNone)
             {
-                return existingTypeInstance;
-            }
-            var isCompilerGenerated = genericParameter.IsCompilerGenerated();
-            var variance = genericParameter.GetVariance();
-            var typeConstraints = genericParameter.Constraints.Select(con =>
-                GetOrCreateStubTypeInstanceFromTypeReference(con.ConstraintType)
-            );
-            var result = new TypeInstance<GenericParameter>(
-                new GenericParameter(
-                    declarerFullName,
-                    genericParameter.Name,
-                    variance,
-                    typeConstraints,
-                    genericParameter.HasReferenceTypeConstraint,
-                    genericParameter.HasNotNullableValueTypeConstraint,
-                    genericParameter.HasDefaultConstructorConstraint,
-                    isCompilerGenerated,
-                    declarerIsMethod
-                )
-            );
-            _allTypes.Add(assemblyQualifiedName, result);
-            return result;
-        }
-
-        private ITypeInstance<IType> GetOrCreateGenericInstanceTypeInstanceFromTypeReference(
-            TypeReference typeReference
-        )
-        {
-            var elementType = GetOrCreateStubTypeInstanceFromTypeReference(
-                typeReference.GetElementType()
-            ).Type;
-            var assemblyQualifiedName = System.Reflection.Assembly.CreateQualifiedName(
-                elementType.Assembly.FullName,
-                typeReference.BuildFullName()
-            );
-            if (_allTypes.TryGetValue(assemblyQualifiedName, out var existingTypeInstance))
-            {
-                return existingTypeInstance;
-            }
-            var genericInstance = (GenericInstanceType)typeReference;
-            var genericArguments = genericInstance
-                .GenericArguments.Select(CreateGenericArgumentFromTypeReference)
-                .Where(argument => !argument.Type.IsCompilerGenerated)
-                .ToList();
-            var result = CreateTypeInstance(elementType, genericArguments, new List<int>());
-            _allTypes.Add(assemblyQualifiedName, result);
-            return result;
-        }
-
-        private ITypeInstance<IType> GetOrCreateArrayTypeInstanceFromTypeReference(
-            TypeReference typeReference
-        )
-        {
-            var dimensions = new List<int>();
-            var elementType = typeReference;
-            do
-            {
-                var arrayType = (ArrayType)elementType;
-                dimensions.Add(arrayType.Rank);
-                elementType = arrayType.ElementType;
-            } while (elementType.IsArray);
-            var elementTypeInstance = GetOrCreateStubTypeInstanceFromTypeReference(elementType);
-            var assemblyQualifiedName = System.Reflection.Assembly.CreateQualifiedName(
-                elementTypeInstance.Type.Assembly?.FullName ?? "",
-                typeReference.BuildFullName()
-            );
-            if (_allTypes.TryGetValue(assemblyQualifiedName, out var existingTypeInstance))
-            {
-                return existingTypeInstance;
-            }
-            var result = CreateTypeInstance(
-                elementTypeInstance.Type,
-                elementTypeInstance.GenericArguments,
-                dimensions
-            );
-            _allTypes.Add(assemblyQualifiedName, result);
-            return result;
-        }
-
-        [NotNull]
-        private ITypeInstance<IType> GetOrCreateTypeInstanceFromTypeDefinition(
-            TypeDefinition typeDefinition,
-            bool isStub
-        )
-        {
-            var assemblyFullName = typeDefinition.Module.Assembly.FullName;
-            var fullName = typeDefinition.BuildFullName();
-
-            var assemblyQualifiedName = System.Reflection.Assembly.CreateQualifiedName(
-                assemblyFullName,
-                fullName
-            );
-            if (_allTypes.TryGetValue(assemblyQualifiedName, out var existingTypeInstance))
-            {
-                return existingTypeInstance;
-            }
-
-            const string fixedElementField = "FixedElementField";
-            if (
-                typeDefinition.CustomAttributes.Any(att =>
-                    att.AttributeType.FullName == typeof(UnsafeValueTypeAttribute).FullName
-                ) && typeDefinition.Fields.Any(field => field.Name == fixedElementField)
-            )
-            {
-                var arrayType = typeDefinition
-                    .Fields.First(field => field.Name == fixedElementField)
-                    .FieldType;
-                var arrayTypeInstance = GetOrCreateStubTypeInstanceFromTypeReference(arrayType);
-                var dimensions = new List<int> { 1 };
-                return CreateTypeInstance(
-                    arrayTypeInstance.Type,
-                    arrayTypeInstance.GenericArguments,
-                    dimensions
+                var elementInstance = GetTypeInstance(fixedBufferElementReference);
+                return Register(
+                    typeReference,
+                    CreateTypeInstance(
+                        elementInstance.Type,
+                        elementInstance.GenericArguments,
+                        new List<int> { 1 }
+                    )
                 );
             }
 
-            var declaringTypeReference = typeDefinition;
-            while (declaringTypeReference.IsNested)
-            {
-                declaringTypeReference = declaringTypeReference.DeclaringType;
-            }
-            var currentNamespace = GetOrCreateNamespace(declaringTypeReference.Namespace);
+            var attributes = _metadata.Types.Flags(typeId);
+            var currentNamespace = GetOrCreateNamespace(_metadata.Types.OutermostNamespace(typeId));
+            var assemblyFullName = _metadata.Modules.AssemblyFullName(
+                _metadata.Types.ModuleId(typeId)
+            );
             var currentAssembly = GetOrCreateAssembly(
                 assemblyFullName,
                 assemblyFullName,
                 true,
                 null
             );
-            var visibility = typeDefinition.GetVisibility();
-            var isCompilerGenerated = typeDefinition.IsCompilerGenerated();
-            var isNested = typeDefinition.IsNested;
-            var isGeneric = typeDefinition.HasGenericParameters;
+            var genericParameterCount = _metadata.Types.GenericParameterCount(typeId);
             var type = new Type(
-                fullName,
-                typeDefinition.Name,
+                _typeReferences.LeafName(typeReference).Replace('/', '+'),
+                _metadata.Types.Name(typeId),
                 currentAssembly,
                 currentNamespace,
-                visibility,
-                isNested,
-                isGeneric,
-                isStub,
-                isCompilerGenerated
+                GetVisibility(attributes),
+                TypeCatalog.IsNested(attributes),
+                genericParameterCount > 0,
+                !IsLoaded(typeId),
+                _metadata.Types.IsCompilerGeneratedDefinition(typeId)
             );
 
+            var isAbstract = (attributes & TypeAttributes.Abstract) != 0;
+            var isSealed = (attributes & TypeAttributes.Sealed) != 0;
             ITypeInstance<IType> createdTypeInstance;
-
-            if (typeDefinition.IsInterface)
+            switch (_metadata.Types.GetKind(typeId))
             {
-                createdTypeInstance = new TypeInstance<Interface>(new Interface(type));
-            }
-            else if (typeDefinition.IsAttribute())
-            {
-                createdTypeInstance = new TypeInstance<Attribute>(
-                    new Attribute(type, typeDefinition.IsAbstract, typeDefinition.IsSealed)
-                );
-            }
-            else if (typeDefinition.IsValueType)
-            {
-                if (typeDefinition.IsEnum)
-                {
+                case TypeDefinitionKind.Interface:
+                    createdTypeInstance = new TypeInstance<Interface>(new Interface(type));
+                    break;
+                case TypeDefinitionKind.Attribute:
+                    createdTypeInstance = new TypeInstance<Attribute>(
+                        new Attribute(type, isAbstract, isSealed)
+                    );
+                    break;
+                case TypeDefinitionKind.Enum:
                     createdTypeInstance = new TypeInstance<Enum>(new Enum(type));
-                }
-                else
-                {
+                    break;
+                case TypeDefinitionKind.Struct:
                     createdTypeInstance = new TypeInstance<Struct>(new Struct(type));
-                }
+                    break;
+                default:
+                    createdTypeInstance = new TypeInstance<Class>(
+                        new Class(type, isAbstract, isSealed, _metadata.Types.IsRecord(typeId))
+                    );
+                    break;
             }
-            else
+
+            // Register before resolving the generic parameters: their constraints may refer
+            // back to this type.
+            Register(typeReference, createdTypeInstance);
+            _types.Add(createdTypeInstance.Type);
+
+            // The declarer of a generic parameter is assigned by its declarer, not when the
+            // parameter is created: creating the declarer from the parameter would resolve
+            // the declarer's signature while the type that led to the parameter is still
+            // being created (e.g. List<T> for the T of a method returning List<T>).
+            for (var i = 0; i < genericParameterCount; i++)
             {
-                createdTypeInstance = new TypeInstance<Class>(
-                    new Class(
-                        type,
-                        typeDefinition.IsAbstract,
-                        typeDefinition.IsSealed,
-                        typeDefinition.IsRecord()
-                    )
-                );
+                var genericParameter = (GenericParameter)
+                    GetTypeInstance(_metadata.Types.TypeParameterReference(typeId, i)).Type;
+                genericParameter.AssignDeclarer(createdTypeInstance.Type);
+                type.GenericParameters.Add(genericParameter);
             }
-
-            _allTypes.Add(assemblyQualifiedName, createdTypeInstance);
-
-            var genericParameters = GetGenericParameters(typeDefinition);
-            type.GenericParameters.AddRange(genericParameters);
 
             return createdTypeInstance;
         }
 
-        [NotNull]
-        private ITypeInstance<UnavailableType> GetOrCreateUnavailableTypeFromTypeReference(
-            TypeReference typeReference
-        )
+        private ITypeInstance<IType> CreateUnavailableType(TypeReferenceId typeReference)
         {
-            var typeReferenceFullName = typeReference.BuildFullName();
-            var assemblyQualifiedName = System.Reflection.Assembly.CreateQualifiedName(
-                typeReference.Scope.Name,
-                typeReferenceFullName
+            // When assemblies are loaded by path, there are cases where a dependent type cannot be resolved because
+            // the assembly dependency is not available. In this case, we create a stub type.
+            var unresolvedType = _metadata.Types.GetUnresolved(
+                _typeReferences.UnresolvedTypeId(typeReference)
             );
-            if (_allTypes.TryGetValue(assemblyQualifiedName, out var existingTypeInstance))
-            {
-                return (ITypeInstance<UnavailableType>)existingTypeInstance;
-            }
-
-            var result = new TypeInstance<UnavailableType>(
-                new UnavailableType(
-                    new Type(
-                        typeReferenceFullName,
-                        typeReference.Name,
-                        GetOrCreateAssembly(
-                            typeReference.Scope.Name,
-                            typeReference.Scope.ToString(),
-                            true,
-                            null
-                        ),
-                        GetOrCreateNamespace(typeReference.Namespace),
-                        NotAccessible,
-                        typeReference.IsNested,
-                        typeReference.HasGenericParameters,
+            var type = new UnavailableType(
+                new Type(
+                    unresolvedType.FullName.Replace('/', '+'),
+                    unresolvedType.Name,
+                    GetOrCreateAssembly(
+                        unresolvedType.ScopeName,
+                        unresolvedType.ScopeFullName,
                         true,
-                        typeReference.IsCompilerGenerated()
-                    )
+                        null
+                    ),
+                    GetOrCreateNamespace(unresolvedType.Namespace),
+                    NotAccessible,
+                    unresolvedType.IsNested,
+                    unresolvedType.Name.IndexOf('`') >= 0,
+                    true,
+                    _metadata.Types.IsCompilerGenerated(typeReference)
                 )
             );
-            _allTypes.Add(assemblyQualifiedName, result);
+            _types.Add(type);
+            return new TypeInstance<UnavailableType>(type);
+        }
+
+        private ITypeInstance<IType> CreateGenericParameter(TypeReferenceId typeReference)
+        {
+            var declarerIsMethod =
+                _typeReferences.Kind(typeReference) == TypeReferenceKind.MethodParameter;
+            var attributes = _metadata.Types.GenericParameterFlags(typeReference);
+            GenericParameterVariance variance;
+            switch (attributes & GenericParameterAttributes.VarianceMask)
+            {
+                case GenericParameterAttributes.Covariant:
+                    variance = GenericParameterVariance.Covariant;
+                    break;
+                case GenericParameterAttributes.Contravariant:
+                    variance = GenericParameterVariance.Contravariant;
+                    break;
+                default:
+                    variance = GenericParameterVariance.NonVariant;
+                    break;
+            }
+
+            var name = _typeReferences.LeafName(typeReference);
+            var typeConstraints = new List<ITypeInstance<IType>>();
+            var hasReferenceTypeConstraint =
+                (attributes & GenericParameterAttributes.ReferenceTypeConstraint) != 0;
+            var hasNotNullableValueTypeConstraint =
+                (attributes & GenericParameterAttributes.NotNullableValueTypeConstraint) != 0;
+            var hasDefaultConstructorConstraint =
+                (attributes & GenericParameterAttributes.DefaultConstructorConstraint) != 0;
+            var isCompilerGenerated = _metadata.Types.IsCompilerGenerated(typeReference);
+            var genericParameter = declarerIsMethod
+                ? new GenericParameter(
+                    _metadata.Methods.GetFullName(
+                        _metadata.Methods.DefinitionReference(
+                            _typeReferences.GenericParameterOwnerMethod(typeReference)
+                        )
+                    ),
+                    name,
+                    variance,
+                    typeConstraints,
+                    hasReferenceTypeConstraint,
+                    hasNotNullableValueTypeConstraint,
+                    hasDefaultConstructorConstraint,
+                    isCompilerGenerated,
+                    true
+                )
+                : new GenericParameter(
+                    _typeReferences
+                        .LeafName(
+                            _metadata.Types.DefinitionReference(
+                                _typeReferences.GenericParameterOwnerType(typeReference)
+                            )
+                        )
+                        .Replace('/', '+'),
+                    name,
+                    variance,
+                    typeConstraints,
+                    hasReferenceTypeConstraint,
+                    hasNotNullableValueTypeConstraint,
+                    hasDefaultConstructorConstraint,
+                    isCompilerGenerated,
+                    false
+                );
+
+            // Register before resolving the constraints: they may refer back to the
+            // parameter (where T : IComparable<T>).
+            var result = Register(
+                typeReference,
+                new TypeInstance<GenericParameter>(genericParameter)
+            );
+            _types.Add(genericParameter);
+            foreach (
+                var constraintReference in _metadata.Types.GetConstraintReferences(typeReference)
+            )
+            {
+                typeConstraints.Add(GetTypeInstance(constraintReference));
+            }
+
             return result;
         }
 
+        private ITypeInstance<IType> Register(
+            TypeReferenceId typeReference,
+            ITypeInstance<IType> instance
+        )
+        {
+            var index = typeReference.Value;
+            if (index >= _typeInstances.Length)
+            {
+                Array.Resize(ref _typeInstances, Math.Max(_typeInstances.Length * 2, index + 1));
+            }
+
+            _typeInstances[index] = instance;
+            return instance;
+        }
+
+        private ITypeInstance<IType> CreateUnboundGenericParameter(TypeReferenceId typeReference)
+        {
+            // Positional generic parameter of a member whose definition is not available.
+            var genericParameter = new GenericParameter(
+                string.Empty,
+                _typeReferences.LeafName(typeReference),
+                GenericParameterVariance.NonVariant,
+                new List<ITypeInstance<IType>>(),
+                false,
+                false,
+                false,
+                true,
+                _typeReferences.Kind(typeReference) == TypeReferenceKind.UnboundMethodParameter
+            );
+            _types.Add(genericParameter);
+            return new TypeInstance<GenericParameter>(genericParameter);
+        }
+
+        private ITypeInstance<IType> CreateGenericInstance(TypeReferenceId typeReference)
+        {
+            var elementType = GetTypeInstance(_typeReferences.ElementType(typeReference)).Type;
+            var count = _typeReferences.GenericArgumentCount(typeReference);
+            var genericArguments = new List<GenericArgument>(count);
+            for (var i = 0; i < count; i++)
+            {
+                var argument = GetGenericArgument(
+                    _typeReferences.GenericArgument(typeReference, i)
+                );
+                if (!argument.Type.IsCompilerGenerated)
+                {
+                    genericArguments.Add(argument);
+                }
+            }
+
+            return CreateTypeInstance(elementType, genericArguments, NoArrayDimensions);
+        }
+
+        private ITypeInstance<IType> CreateArrayInstance(TypeReferenceId typeReference)
+        {
+            var dimensions = new List<int>();
+            var elementReference = typeReference;
+            do
+            {
+                dimensions.Add(_typeReferences.ArrayRank(elementReference));
+                elementReference = _typeReferences.ElementType(elementReference);
+            } while (_typeReferences.IsArray(elementReference));
+            var elementTypeInstance = GetTypeInstance(elementReference);
+            return CreateTypeInstance(
+                elementTypeInstance.Type,
+                elementTypeInstance.GenericArguments,
+                dimensions
+            );
+        }
+
         [NotNull]
-        private ITypeInstance<IType> CreateTypeInstance(
+        private static ITypeInstance<IType> CreateTypeInstance(
             IType type,
             IEnumerable<GenericArgument> genericArguments,
             IEnumerable<int> arrayDimensions
@@ -454,23 +500,22 @@ namespace ArchUnitNET.Loader
                         genericArguments,
                         arrayDimensions
                     );
+                case FunctionPointer functionPointer:
+                    return new TypeInstance<FunctionPointer>(
+                        functionPointer,
+                        genericArguments,
+                        arrayDimensions
+                    );
                 default:
                     throw new ArgumentException("Subtype of IType not recognized");
             }
         }
 
-        [NotNull]
-        private ITypeInstance<IType> GetOrCreateFunctionPointerTypeInstanceFromTypeReference(
-            FunctionPointerType functionPointerType
-        )
+        private ITypeInstance<IType> CreateFunctionPointer(TypeReferenceId typeReference)
         {
-            if (_allTypes.TryGetValue(functionPointerType.FullName, out var existingTypeInstance))
-            {
-                return existingTypeInstance;
-            }
             var type = new Type(
-                functionPointerType.FullName,
-                functionPointerType.Name,
+                _typeReferences.FullName(typeReference),
+                "method",
                 null,
                 null,
                 Public,
@@ -479,57 +524,135 @@ namespace ArchUnitNET.Loader
                 true,
                 false
             );
-            var returnTypeInstance = GetOrCreateStubTypeInstanceFromTypeReference(
-                functionPointerType.ReturnType
+            var returnTypeInstance = GetTypeInstance(
+                _typeReferences.FunctionPointerReturnType(typeReference)
             );
-            var parameterTypeInstances = functionPointerType
-                .Parameters.Select(parameter =>
-                    GetOrCreateStubTypeInstanceFromTypeReference(parameter.ParameterType)
-                )
-                .ToList();
-            var result = new TypeInstance<FunctionPointer>(
-                new FunctionPointer(type, returnTypeInstance, parameterTypeInstances)
+            var count = _typeReferences.FunctionPointerParameterCount(typeReference);
+            var parameterTypeInstances = new List<ITypeInstance<IType>>(count);
+            for (var i = 0; i < count; i++)
+            {
+                parameterTypeInstances.Add(
+                    GetTypeInstance(_typeReferences.FunctionPointerParameter(typeReference, i))
+                );
+            }
+
+            var functionPointer = new FunctionPointer(
+                type,
+                returnTypeInstance,
+                parameterTypeInstances
             );
-            _allTypes.Add(functionPointerType.FullName, result);
+            _types.Add(functionPointer);
+            return new TypeInstance<FunctionPointer>(functionPointer);
+        }
+
+        /// <summary>
+        /// Returns (or creates and caches) the generic argument for a type reference.
+        /// </summary>
+        internal GenericArgument GetGenericArgument(TypeReferenceId typeReference)
+        {
+            var index = typeReference.Value;
+            if (index >= _genericArguments.Length)
+            {
+                Array.Resize(
+                    ref _genericArguments,
+                    Math.Max(_genericArguments.Length * 2, index + 1)
+                );
+            }
+
+            return _genericArguments[index]
+                ?? (_genericArguments[index] = new GenericArgument(GetTypeInstance(typeReference)));
+        }
+
+        // ── Methods ─────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// Returns (or creates and caches) the method instance for a call target (see
+        /// <see cref="Metadata.HandleResolver.CallTarget"/>): the method member together with the
+        /// generic arguments of its declaring type and of the method itself.
+        /// </summary>
+        [NotNull]
+        internal MethodMemberInstance GetCallTarget(CallTargetId callTarget)
+        {
+            var index = callTarget.Value;
+            if (index < _methodInstances.Length)
+            {
+                var existing = _methodInstances[index];
+                if (existing != null)
+                {
+                    return existing;
+                }
+            }
+
+            var member = GetMethodMember(_metadata.Methods.CallTargetMethod(callTarget));
+            var declaringTypeArguments = GetTypeInstance(
+                _metadata.Methods.CallTargetDeclaringTypeReference(callTarget)
+            ).GenericArguments;
+            var count = _metadata.Methods.CallTargetArgumentCount(callTarget);
+            MethodMemberInstance result;
+            if (count == 0 && ReferenceEquals(declaringTypeArguments, member.GenericArguments))
+            {
+                result = member;
+            }
+            else
+            {
+                var genericArguments =
+                    count == 0 ? NoGenericArguments : new List<GenericArgument>(count);
+                for (var i = 0; i < count; i++)
+                {
+                    var argument = GetGenericArgument(
+                        _metadata.Methods.CallTargetArgument(callTarget, i)
+                    );
+                    if (!argument.Type.IsCompilerGenerated)
+                    {
+                        genericArguments.Add(argument);
+                    }
+                }
+
+                result = new MethodMemberInstance(
+                    member.Member,
+                    declaringTypeArguments,
+                    genericArguments
+                );
+            }
+
+            if (index >= _methodInstances.Length)
+            {
+                Array.Resize(
+                    ref _methodInstances,
+                    Math.Max(_methodInstances.Length * 2, index + 1)
+                );
+            }
+
+            _methodInstances[index] = result;
             return result;
         }
 
         /// <summary>
         /// Returns (or creates and caches) a <see cref="MethodMemberInstance"/> for the
-        /// given method reference. Handles both generic and non-generic method references.
+        /// given method reference.
         /// </summary>
         [NotNull]
-        public MethodMemberInstance GetOrCreateMethodMemberFromMethodReference(
-            [NotNull] ITypeInstance<IType> typeInstance,
-            [NotNull] MethodReference methodReference
-        )
+        internal MethodMemberInstance GetMethodMember(MethodReferenceId methodReference)
         {
-            var methodReferenceFullName = methodReference.BuildFullName();
-            var methodKey = MemberCacheKey(typeInstance.Type, methodReferenceFullName);
-            if (methodReference.IsGenericInstance)
+            var index = methodReference.Value;
+            if (index < _methods.Length)
             {
-                if (_allMethods.TryGetValue(methodKey, out var existingGenericInstance))
+                var existing = _methods[index];
+                if (existing != null)
                 {
-                    return existingGenericInstance;
+                    return existing;
                 }
-
-                var genericResult = CreateGenericInstanceMethodMemberFromMethodReference(
-                    typeInstance,
-                    methodReference
-                );
-                _allMethods.Add(methodKey, genericResult);
-                return genericResult;
             }
-
-            if (_allMethods.TryGetValue(methodKey, out var existingMethodInstance))
+            else
             {
-                return existingMethodInstance;
+                Array.Resize(ref _methods, Math.Max(_methods.Length * 2, index + 1));
             }
 
-            var name = methodReference.BuildMethodMemberName();
-            var fullName = methodReferenceFullName;
-            var isGeneric = methodReference.HasGenericParameters;
-            var isCompilerGenerated = methodReference.IsCompilerGenerated();
+            var typeInstance = GetTypeInstance(
+                _metadata.Methods.DeclaringTypeReference(methodReference)
+            );
+            var arity = _metadata.Methods.GenericArity(methodReference);
+            var isCompilerGenerated = _metadata.Methods.IsCompilerGenerated(methodReference);
             MethodForm methodForm;
             Visibility visibility;
             bool isVirtual;
@@ -537,22 +660,15 @@ namespace ArchUnitNET.Loader
             bool? isIterator;
             bool? isStatic;
 
-            MethodDefinition methodDefinition;
-            try
+            var methodId = _metadata.Methods.Definition(methodReference);
+            if (methodId.IsNone)
             {
-                methodDefinition = methodReference.Resolve();
-            }
-            catch (AssemblyResolutionException)
-            {
-                methodDefinition = null;
-            }
-
-            if (methodDefinition == null)
-            {
+                var name = _metadata.Methods.Name(methodReference);
                 visibility = Public;
-                methodForm = methodReference.HasConstructorName()
-                    ? MethodForm.Constructor
-                    : MethodForm.Normal;
+                methodForm =
+                    name == ".ctor" || name == ".cctor"
+                        ? MethodForm.Constructor
+                        : MethodForm.Normal;
                 isVirtual = false;
                 isIterator = null;
                 isStatic = null;
@@ -560,22 +676,24 @@ namespace ArchUnitNET.Loader
             }
             else
             {
-                visibility = methodDefinition.GetVisibility();
-                methodForm = methodDefinition.GetMethodForm();
-                isVirtual = methodDefinition.IsVirtual;
-                isIterator = methodDefinition.IsIterator();
-                isStatic = methodDefinition.IsStatic;
+                var attributes = _metadata.Methods.Flags(methodId);
+                visibility = GetVisibility(attributes);
+                methodForm = GetMethodForm(methodId);
+                isVirtual = (attributes & MethodAttributes.Virtual) != 0;
+                isIterator = _metadata.Methods.IsIterator(methodId);
+                isStatic = (attributes & MethodAttributes.Static) != 0;
                 isStub = false;
             }
 
+            var fullName = _metadata.Methods.GetFullName(methodReference, out var memberName);
             var methodMember = new MethodMember(
-                name,
+                memberName,
                 fullName,
                 typeInstance.Type,
                 visibility,
                 isVirtual,
                 methodForm,
-                isGeneric,
+                arity > 0,
                 isStub,
                 isCompilerGenerated,
                 isIterator,
@@ -585,80 +703,112 @@ namespace ArchUnitNET.Loader
             var result = new MethodMemberInstance(
                 methodMember,
                 typeInstance.GenericArguments,
-                Enumerable.Empty<GenericArgument>()
+                NoGenericArguments
             );
 
-            _allMethods.Add(methodKey, result);
+            if (index >= _methods.Length)
+            {
+                Array.Resize(ref _methods, Math.Max(_methods.Length * 2, index + 1));
+            }
 
-            var genericParameters = GetGenericParameters(methodReference);
-            methodMember.GenericParameters.AddRange(genericParameters);
+            _methods[index] = result;
 
-            var returnTypeReference = methodReference.ReturnType;
-            methodMember.ReturnTypeInstance = GetOrCreateStubTypeInstanceFromTypeReference(
-                returnTypeReference
+            // The generic parameters belong to the method definition. A reference to the
+            // definition through a derived type is a member of its own with the same
+            // parameters, so they are assigned to the member of the definition (see
+            // CreateTypeFromDefinition for why they are assigned here).
+            var isDefinition =
+                !methodId.IsNone
+                && methodReference == _metadata.Methods.DefinitionReference(methodId);
+            for (var i = 0; i < arity; i++)
+            {
+                var genericParameter = (GenericParameter)
+                    GetTypeInstance(
+                        _metadata.Methods.GenericParameterReference(methodReference, i)
+                    ).Type;
+                if (isDefinition)
+                {
+                    genericParameter.AssignDeclarer(methodMember);
+                }
+
+                methodMember.GenericParameters.Add(genericParameter);
+            }
+
+            if (!methodId.IsNone && !isDefinition && arity > 0)
+            {
+                GetMethodMember(_metadata.Methods.DefinitionReference(methodId));
+            }
+
+            methodMember.ReturnTypeInstance = GetTypeInstance(
+                _metadata.Methods.ReturnTypeReference(methodReference)
             );
 
-            var parameters = methodReference.GetParameters(this).ToList();
-            methodMember.ParameterInstances.AddRange(parameters);
+            var parameterCount = _metadata.Methods.ParameterCount(methodReference);
+            for (var i = 0; i < parameterCount; i++)
+            {
+                methodMember.ParameterInstances.Add(
+                    GetTypeInstance(_metadata.Methods.ParameterTypeReference(methodReference, i))
+                );
+            }
 
             return result;
         }
 
-        private MethodMemberInstance CreateGenericInstanceMethodMemberFromMethodReference(
-            ITypeInstance<IType> typeInstance,
-            MethodReference methodReference
-        )
+        internal MethodForm GetMethodForm(MethodDefinitionId methodId)
         {
-            var elementMethod = GetOrCreateMethodMemberFromMethodReference(
-                typeInstance,
-                methodReference.GetElementMethod()
-            ).Member;
-
-            var genericInstanceMethod = (GenericInstanceMethod)methodReference;
-            var genericArguments = genericInstanceMethod
-                .GenericArguments.Select(CreateGenericArgumentFromTypeReference)
-                .Where(argument => !argument.Type.IsCompilerGenerated);
-
-            return new MethodMemberInstance(
-                elementMethod,
-                typeInstance.GenericArguments,
-                genericArguments
-            );
+            switch (_metadata.Methods.GetForm(methodId))
+            {
+                case MethodDefinitionForm.Constructor:
+                    return MethodForm.Constructor;
+                case MethodDefinitionForm.Getter:
+                    return MethodForm.Getter;
+                case MethodDefinitionForm.Setter:
+                    return MethodForm.Setter;
+                default:
+                    return MethodForm.Normal;
+            }
         }
+
+        // ── Fields ──────────────────────────────────────────────────────────
 
         /// <summary>
         /// Returns (or creates and caches) a <see cref="FieldMember"/> for the given field
-        /// reference. When the reference is a <see cref="FieldDefinition"/>, the field is
-        /// created with full fidelity (visibility, exact writability). Otherwise a stub with
-        /// default visibility (<see cref="Public"/>) is created.
+        /// reference. If the reference resolves to a field definition, the field is created
+        /// with full fidelity (visibility, writability). Otherwise a stub with default
+        /// visibility (<see cref="Public"/>) is created.
         /// </summary>
         [NotNull]
-        internal FieldMember GetOrCreateFieldMember(
-            [NotNull] IType type,
-            [NotNull] FieldReference fieldReference
-        )
+        internal FieldMember GetFieldMember(FieldReferenceId fieldReference)
         {
-            var fullName = fieldReference.FullName;
-            var fieldKey = MemberCacheKey(type, fullName);
-            if (_allFields.TryGetValue(fieldKey, out var existing))
+            var index = fieldReference.Value;
+            if (index < _fields.Length)
             {
-                return existing;
+                var existing = _fields[index];
+                if (existing != null)
+                {
+                    return existing;
+                }
             }
 
-            var typeReference = fieldReference.FieldType;
-            var fieldType = GetOrCreateStubTypeInstanceFromTypeReference(typeReference);
-            var isCompilerGenerated = fieldReference.IsCompilerGenerated();
+            var declaringType = GetTypeInstance(
+                _metadata.Fields.DeclaringTypeReference(fieldReference)
+            ).Type;
+            var fieldType = GetTypeInstance(_metadata.Fields.TypeReference(fieldReference));
+            var isCompilerGenerated = _metadata.Fields.IsCompilerGenerated(fieldReference);
             Visibility visibility;
             bool? isStatic;
             Writability writeAccessor;
 
-            if (fieldReference is FieldDefinition fieldDefinition)
+            var fieldId = _metadata.Fields.Definition(fieldReference);
+            if (!fieldId.IsNone)
             {
-                visibility = GetVisibilityFromFieldDefinition(fieldDefinition);
-                isStatic = fieldDefinition.IsStatic;
-                writeAccessor = fieldDefinition.IsInitOnly
-                    ? Writability.ReadOnly
-                    : Writability.Writable;
+                var attributes = _metadata.Fields.Flags(fieldId);
+                visibility = GetVisibility(attributes);
+                isStatic = (attributes & FieldAttributes.Static) != 0;
+                writeAccessor =
+                    (attributes & FieldAttributes.InitOnly) != 0
+                        ? Writability.ReadOnly
+                        : Writability.Writable;
             }
             else
             {
@@ -668,9 +818,9 @@ namespace ArchUnitNET.Loader
             }
 
             var fieldMember = new FieldMember(
-                type,
-                fieldReference.Name,
-                fullName,
+                declaringType,
+                _metadata.Fields.Name(fieldReference),
+                _metadata.Fields.GetFullName(fieldReference),
                 visibility,
                 fieldType,
                 isCompilerGenerated,
@@ -678,79 +828,164 @@ namespace ArchUnitNET.Loader
                 writeAccessor
             );
 
-            _allFields.Add(fieldKey, fieldMember);
+            if (index >= _fields.Length)
+            {
+                Array.Resize(ref _fields, Math.Max(_fields.Length * 2, index + 1));
+            }
+
+            _fields[index] = fieldMember;
             return fieldMember;
         }
 
+        private static Visibility GetVisibility(TypeAttributes attributes)
+        {
+            switch (attributes & TypeAttributes.VisibilityMask)
+            {
+                case TypeAttributes.Public:
+                case TypeAttributes.NestedPublic:
+                    return Public;
+                case TypeAttributes.NestedPrivate:
+                    return Private;
+                case TypeAttributes.NestedFamily:
+                    return Protected;
+                case TypeAttributes.NestedFamORAssem:
+                    return ProtectedInternal;
+                case TypeAttributes.NestedFamANDAssem:
+                    return PrivateProtected;
+                default:
+                    return Internal;
+            }
+        }
+
+        private static Visibility GetVisibility(MethodAttributes attributes)
+        {
+            switch (attributes & MethodAttributes.MemberAccessMask)
+            {
+                case MethodAttributes.Public:
+                    return Public;
+                case MethodAttributes.Private:
+                    return Private;
+                case MethodAttributes.Family:
+                    return Protected;
+                case MethodAttributes.Assembly:
+                    return Internal;
+                case MethodAttributes.FamORAssem:
+                    return ProtectedInternal;
+                case MethodAttributes.FamANDAssem:
+                    return PrivateProtected;
+                default:
+                    throw new ArgumentException(
+                        "The method definition seems to have no visibility."
+                    );
+            }
+        }
+
+        private static Visibility GetVisibility(FieldAttributes attributes)
+        {
+            switch (attributes & FieldAttributes.FieldAccessMask)
+            {
+                case FieldAttributes.Public:
+                    return Public;
+                case FieldAttributes.Private:
+                    return Private;
+                case FieldAttributes.Family:
+                    return Protected;
+                case FieldAttributes.Assembly:
+                    return Internal;
+                case FieldAttributes.FamORAssem:
+                    return ProtectedInternal;
+                case FieldAttributes.FamANDAssem:
+                    return PrivateProtected;
+                default:
+                    throw new ArgumentException(
+                        "The field definition seems to have no visibility."
+                    );
+            }
+        }
+
+        // ── Properties ──────────────────────────────────────────────────────
+
         /// <summary>
-        /// Members are cached per declaring type, like types are cached per assembly, so that
-        /// types with the same full name in different assemblies don't share their members.
+        /// Returns (or creates and caches) the <see cref="PropertyMember"/> for a property
+        /// definition, linked to its getter and setter.
         /// </summary>
-        private static string MemberCacheKey(IType declaringType, string memberFullName)
+        [NotNull]
+        internal PropertyMember GetPropertyMember(PropertyDefinitionId propertyId)
         {
-            return System.Reflection.Assembly.CreateQualifiedName(
-                declaringType.Assembly?.FullName ?? "",
-                memberFullName
-            );
-        }
-
-        private static Visibility GetVisibilityFromFieldDefinition(
-            [NotNull] FieldDefinition fieldDefinition
-        )
-        {
-            if (fieldDefinition.IsPublic)
+            var index = propertyId.Value;
+            if (index < _properties.Length)
             {
-                return Public;
+                var existing = _properties[index];
+                if (existing != null)
+                {
+                    return existing;
+                }
+            }
+            else
+            {
+                Array.Resize(ref _properties, Math.Max(_properties.Length * 2, index + 1));
             }
 
-            if (fieldDefinition.IsPrivate)
+            var properties = _metadata.Properties;
+            var declaringType = GetTypeInstance(
+                _metadata.Types.DefinitionReference(properties.DeclaringType(propertyId))
+            ).Type;
+            var fullName = properties.GetFullName(propertyId, out var typeReference);
+            var writability =
+                properties.Setter(propertyId).IsNone ? Writability.ReadOnly
+                : properties.HasInitSetter(propertyId) ? Writability.InitOnly
+                : Writability.Writable;
+            var propertyMember = new PropertyMember(
+                declaringType,
+                properties.Name(propertyId),
+                fullName,
+                GetTypeInstance(typeReference),
+                properties.IsCompilerGenerated(propertyId),
+                properties.IsStatic(propertyId),
+                writability
+            )
             {
-                return Private;
-            }
+                IsAutoProperty = properties.IsAutoProperty(propertyId),
+            };
+            _properties[index] = propertyMember;
 
-            if (fieldDefinition.IsFamily)
-            {
-                return Protected;
-            }
-
-            if (fieldDefinition.IsAssembly)
-            {
-                return Internal;
-            }
-
-            if (fieldDefinition.IsFamilyOrAssembly)
-            {
-                return ProtectedInternal;
-            }
-
-            if (fieldDefinition.IsFamilyAndAssembly)
-            {
-                return PrivateProtected;
-            }
-
-            throw new ArgumentException("The field definition seems to have no visibility.");
+            LinkAccessor(propertyMember, properties.Getter(propertyId));
+            LinkAccessor(propertyMember, properties.Setter(propertyId));
+            return propertyMember;
         }
 
         /// <summary>
-        /// Extracts generic parameters from a Cecil generic parameter provider (type or method)
-        /// and returns them as domain <see cref="GenericParameter"/> instances.
+        /// Makes the method the getter or setter of the property, as its form says. Accessors
+        /// that are compiler generated or not used as accessors are not linked.
         /// </summary>
-        public IEnumerable<GenericParameter> GetGenericParameters(
-            IGenericParameterProvider genericParameterProvider
-        )
+        private void LinkAccessor(PropertyMember propertyMember, MethodDefinitionId methodId)
         {
-            return genericParameterProvider == null
-                ? Enumerable.Empty<GenericParameter>()
-                : genericParameterProvider
-                    .GenericParameters.Select(param =>
-                        GetOrCreateStubTypeInstanceFromTypeReference(param).Type
-                    )
-                    .Cast<GenericParameter>();
-        }
+            if (methodId.IsNone)
+            {
+                return;
+            }
 
-        private GenericArgument CreateGenericArgumentFromTypeReference(TypeReference typeReference)
-        {
-            return new GenericArgument(GetOrCreateStubTypeInstanceFromTypeReference(typeReference));
+            var methodMember = GetMethodMember(
+                _metadata.Methods.DefinitionReference(methodId)
+            ).Member;
+            if (methodMember.IsCompilerGenerated)
+            {
+                return;
+            }
+
+            switch (methodMember.MethodForm)
+            {
+                case MethodForm.Getter:
+                    propertyMember.Getter = methodMember;
+                    break;
+                case MethodForm.Setter:
+                    propertyMember.Setter = methodMember;
+                    break;
+                default:
+                    return;
+            }
+
+            propertyMember.IsVirtual |= methodMember.IsVirtual;
         }
     }
 }

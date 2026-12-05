@@ -1,54 +1,47 @@
 using System.Collections.Generic;
 using System.Linq;
 using ArchUnitNET.Domain;
-using ArchUnitNET.Domain.Extensions;
-using JetBrains.Annotations;
-using Mono.Cecil;
-using GenericParameter = ArchUnitNET.Domain.GenericParameter;
+using ArchUnitNET.Loader.Metadata;
+using ArchUnitNET.Loader.Metadata.Types;
 
 namespace ArchUnitNET.Loader
 {
     /// <summary>
     /// Internal builder that constructs an <see cref="Architecture"/> from loaded modules.
-    /// Coordinates type discovery (via <see cref="DomainResolver"/>), type processing
-    /// (via <see cref="TypeProcessor"/>), and architecture assembly. Manages the
-    /// <see cref="ArchitectureCache"/> lookup and supports disabling rule-evaluation caching.
+    /// Coordinates type discovery, type loading (via <see cref="TypeLoader"/>), and
+    /// architecture assembly. Manages the <see cref="ArchitectureCache"/> lookup and supports
+    /// disabling rule-evaluation caching.
     /// </summary>
     internal class ArchBuilder
     {
         private readonly ArchitectureCache _architectureCache;
         private readonly ArchitectureCacheKey _architectureCacheKey;
+        private readonly MetadataStore _metadata;
         private readonly DomainResolver _domainResolver;
+        private readonly AttributeLoader _attributeLoader;
+        private readonly TypeLoader _typeLoader;
 
         /// <summary>
-        /// Non-compiler-generated types paired with their Cecil <see cref="TypeDefinition"/>s,
-        /// collected during <see cref="LoadTypesForModule"/> and consumed by
-        /// <see cref="ProcessTypes"/> to populate members, dependencies, and attributes.
-        /// Keyed by assembly-qualified name for deduplication.
+        /// Modules whose types are to be loaded, with their optional namespace filter, in
+        /// the order they were registered via <see cref="LoadTypesForModule"/>.
         /// </summary>
-        private readonly Dictionary<
-            string,
-            (ITypeInstance<IType> TypeInstance, TypeDefinition Definition)
-        > _typesToProcess =
-            new Dictionary<
-                string,
-                (ITypeInstance<IType> TypeInstance, TypeDefinition Definition)
-            >();
+        private readonly List<(int ModuleId, string NamespaceFilter)> _modulesToLoad =
+            new List<(int ModuleId, string NamespaceFilter)>();
 
         /// <summary>
-        /// Assemblies paired with their Cecil <see cref="AssemblyDefinition"/>s,
-        /// registered via <see cref="AddAssembly"/>. Keyed by assembly full name
-        /// for deduplication. Consumed by Phase 5 (assembly attribute collection).
+        /// Assemblies paired with their module ids, registered via <see cref="AddAssembly"/>.
+        /// Keyed by assembly full name for deduplication. Used to load the assembly
+        /// attributes.
         /// </summary>
-        private readonly Dictionary<
-            string,
-            (Assembly Assembly, AssemblyDefinition Definition)
-        > _assemblyData =
-            new Dictionary<string, (Assembly Assembly, AssemblyDefinition Definition)>();
+        private readonly Dictionary<string, (Assembly Assembly, int ModuleId)> _assemblyData =
+            new Dictionary<string, (Assembly Assembly, int ModuleId)>();
 
-        public ArchBuilder()
+        public ArchBuilder(MetadataStore metadata)
         {
-            _domainResolver = new DomainResolver();
+            _metadata = metadata;
+            _domainResolver = new DomainResolver(metadata);
+            _attributeLoader = new AttributeLoader(metadata, _domainResolver);
+            _typeLoader = new TypeLoader(metadata, _domainResolver, _attributeLoader);
             _architectureCacheKey = new ArchitectureCacheKey();
             _architectureCache = ArchitectureCache.Instance;
         }
@@ -57,90 +50,37 @@ namespace ArchUnitNET.Loader
         /// Registers an assembly for attribute collection during <see cref="ProcessTypes"/>.
         /// Skips assemblies that have already been registered.
         /// </summary>
-        public void AddAssembly([NotNull] AssemblyDefinition moduleAssembly, bool isOnlyReferenced)
+        public void AddAssembly(int moduleId, bool isOnlyReferenced)
         {
-            if (_assemblyData.ContainsKey(moduleAssembly.FullName))
+            var modules = _metadata.Modules;
+            var assemblyFullName = modules.AssemblyFullName(moduleId);
+            if (_assemblyData.ContainsKey(assemblyFullName))
             {
                 return;
             }
 
-            var references = moduleAssembly
-                .MainModule.AssemblyReferences.Select(reference => reference.Name)
+            var references = modules
+                .AssemblyReferences(moduleId)
+                .Select(reference => reference.Name)
                 .ToList();
 
             var assembly = _domainResolver.GetOrCreateAssembly(
-                moduleAssembly.Name.Name,
-                moduleAssembly.FullName,
+                modules.AssemblyName(moduleId),
+                assemblyFullName,
                 isOnlyReferenced,
                 references
             );
-            _assemblyData.Add(moduleAssembly.FullName, (assembly, moduleAssembly));
+            _assemblyData.Add(assemblyFullName, (assembly, moduleId));
         }
 
         /// <summary>
-        /// Discovers types in the given <paramref name="module"/>, creates domain type instances
-        /// via <see cref="DomainResolver"/>, and records them for later processing.
-        /// Filters out compiler-generated types, code-coverage instrumentation types,
-        /// nullable context attributes, and types outside the optional
-        /// <paramref name="namespaceFilter"/>.
+        /// Registers the types of the given module for loading. The types are discovered and
+        /// processed when the architecture is built.
         /// </summary>
-        public void LoadTypesForModule(ModuleDefinition module, string namespaceFilter)
+        public void LoadTypesForModule(int moduleId, string namespaceFilter)
         {
-            _architectureCacheKey.Add(module.Name, namespaceFilter);
-
-            var types = module.Types.First().FullName.Contains("<Module>")
-                ? module.Types.Skip(1).ToList()
-                : module.Types.ToList();
-
-            types = types
-                .Where(t =>
-                    t.FullName != "Microsoft.CodeAnalysis.EmbeddedAttribute"
-                    && t.FullName != "System.Runtime.CompilerServices.NullableAttribute"
-                    && t.FullName != "System.Runtime.CompilerServices.NullableContextAttribute"
-                    && !t.FullName.StartsWith("Coverlet")
-                )
-                .ToList();
-
-            var nestedTypes = types;
-            while (nestedTypes.Any())
-            {
-                nestedTypes = nestedTypes
-                    .SelectMany(typeDefinition =>
-                        typeDefinition.NestedTypes.Where(type => !type.IsCompilerGenerated())
-                    )
-                    .ToList();
-                types.AddRange(nestedTypes);
-            }
-
-            types
-                .Where(typeDefinition =>
-                    (
-                        namespaceFilter == null
-                        || typeDefinition.Namespace.StartsWith(namespaceFilter)
-                    )
-                    && typeDefinition.CustomAttributes.All(att =>
-                        att.AttributeType.FullName
-                        != "Microsoft.VisualStudio.TestPlatform.TestSDKAutoGeneratedCode"
-                    )
-                )
-                .ForEach(typeDefinition =>
-                {
-                    var typeInstance = _domainResolver.GetOrCreateTypeInstanceFromTypeReference(
-                        typeDefinition
-                    );
-                    var type = typeInstance.Type;
-                    var assemblyQualifiedName = System.Reflection.Assembly.CreateQualifiedName(
-                        module.Assembly.Name.Name,
-                        typeDefinition.FullName
-                    );
-                    if (
-                        !_typesToProcess.ContainsKey(assemblyQualifiedName)
-                        && !type.IsCompilerGenerated
-                    )
-                    {
-                        _typesToProcess.Add(assemblyQualifiedName, (typeInstance, typeDefinition));
-                    }
-                });
+            _architectureCacheKey.Add(_metadata.Modules.ModuleName(moduleId), namespaceFilter);
+            _modulesToLoad.Add((moduleId, namespaceFilter));
         }
 
         /// <summary>
@@ -163,11 +103,10 @@ namespace ArchUnitNET.Loader
                 }
             }
 
-            ProcessTypes();
+            ProcessTypes(DiscoverTypes());
 
             var allTypes = _domainResolver
-                .Types.Select(instance => instance.Type)
-                .Where(type => !type.IsCompilerGenerated)
+                .Types.Where(type => !type.IsCompilerGenerated)
                 .Distinct()
                 .ToList();
             var types = allTypes
@@ -196,115 +135,76 @@ namespace ArchUnitNET.Loader
         }
 
         /// <summary>
-        /// Runs all type-processing phases in the required order across every discovered type.
-        /// Each phase must complete for all types before the next phase begins, because later
-        /// phases depend on data populated by earlier ones (e.g. members must exist before
-        /// method dependencies can be resolved).
+        /// Determines the types to load from the registered modules and creates their domain
+        /// types. Filters out compiler-generated types, code-coverage instrumentation types,
+        /// nullable context attributes, and types outside the optional namespace filter.
         /// </summary>
-        private void ProcessTypes()
+        private List<(ITypeInstance<IType> TypeInstance, TypeDefinitionId TypeId)> DiscoverTypes()
         {
-            var typesToProcess = _typesToProcess.Values;
-
-            // Phase 1: Base class dependency (non-interface types only)
-            foreach (var entry in typesToProcess.Where(entry => !entry.Definition.IsInterface))
+            // First determine all types to load, then create them: a type that is created
+            // while it is not yet known to be loaded would become a stub.
+            var typeIds = new List<TypeDefinitionId>();
+            // A module can be registered more than once, e.g. with different namespace filters.
+            var discoveredTypes = new HashSet<TypeDefinitionId>();
+            foreach (var (moduleId, namespaceFilter) in _modulesToLoad)
             {
-                TypeProcessor.AddBaseClassDependency(
-                    entry.TypeInstance.Type,
-                    entry.Definition,
-                    _domainResolver
-                );
-            }
-
-            // Phase 2: Members (fields, properties, methods)
-            // Collect (TypeInstance, Definition, MemberData) for use in Phases 4 and 7.
-            var typesWithMemberData = new List<(
-                ITypeInstance<IType> TypeInstance,
-                TypeDefinition TypeDef,
-                MemberData MemberData
-            )>(_typesToProcess.Count);
-            typesWithMemberData.AddRange(
-                from entry in typesToProcess
-                let memberData = TypeProcessor.AddMembers(
-                    entry.TypeInstance,
-                    entry.Definition,
-                    _domainResolver
+                foreach (
+                    var typeId in _metadata.Types.GetLoadableTypeIds(moduleId, namespaceFilter)
                 )
-                select (entry.TypeInstance, entry.Definition, memberData)
-            );
-
-            // Phase 3: Generic parameter dependencies
-            foreach (var entry in typesToProcess)
-            {
-                TypeProcessor.AddGenericParameterDependencies(entry.TypeInstance.Type);
+                {
+                    if (
+                        discoveredTypes.Add(typeId)
+                        && !_metadata.Types.IsCompilerGeneratedDefinition(typeId)
+                    )
+                    {
+                        _domainResolver.MarkAsLoaded(typeId);
+                        typeIds.Add(typeId);
+                    }
+                }
             }
 
-            // Phase 4: Attributes and attribute dependencies
-            foreach (var entry in typesWithMemberData)
+            var typesToProcess = new List<(
+                ITypeInstance<IType> TypeInstance,
+                TypeDefinitionId TypeId
+            )>(typeIds.Count);
+            foreach (var typeId in typeIds)
             {
-                TypeProcessor.AddAttributesAndAttributeDependencies(
-                    entry.TypeInstance.Type,
-                    entry.TypeDef,
-                    _domainResolver,
-                    entry.MemberData.MethodPairs
+                typesToProcess.Add(
+                    (
+                        _domainResolver.GetTypeInstance(
+                            _metadata.Types.DefinitionReference(typeId)
+                        ),
+                        typeId
+                    )
                 );
             }
 
-            // Phase 5: Assembly-level attributes
-            // Materialized to a list because CollectAssemblyAttributes can trigger
-            // GetOrCreateAssembly in DomainResolver, which would invalidate a lazy query.
-            var assemblyData = _assemblyData.Values.ToList();
-            foreach (var entry in assemblyData)
+            return typesToProcess;
+        }
+
+        /// <summary>
+        /// Loads the assembly attributes and the contents of every discovered type from the
+        /// metadata (see <see cref="TypeLoader"/>), then adds the dependencies derived from
+        /// them (see <see cref="DerivedDependencies"/>).
+        /// </summary>
+        private void ProcessTypes(
+            List<(ITypeInstance<IType> TypeInstance, TypeDefinitionId TypeId)> typesToProcess
+        )
+        {
+            foreach (var entry in _assemblyData.Values.ToList())
             {
-                TypeProcessor.CollectAssemblyAttributes(
-                    entry.Assembly,
-                    entry.Definition,
-                    _domainResolver
-                );
+                _attributeLoader.LoadAssemblyAttributes(entry.Assembly, entry.ModuleId);
             }
 
-            // Phase 6: Field and property type dependencies
-            foreach (var entry in typesToProcess)
+            foreach (var (typeInstance, typeId) in typesToProcess)
             {
-                TypeProcessor.AddFieldAndPropertyDependencies(entry.TypeInstance.Type);
+                _typeLoader.Load(typeInstance, typeId);
             }
 
-            // Phase 7: Method signature and body dependencies
-            foreach (var entry in typesWithMemberData)
+            foreach (var (typeInstance, _) in typesToProcess)
             {
-                TypeProcessor.AddMethodDependencies(
-                    entry.TypeInstance.Type,
-                    _domainResolver,
-                    entry.MemberData.MethodPairs,
-                    entry.MemberData.PropertyByAccessor
-                );
+                DerivedDependencies.Add(typeInstance.Type);
             }
-
-            // Phase 8: Generic argument dependencies
-            foreach (var entry in typesToProcess)
-            {
-                TypeProcessor.AddGenericArgumentDependencies(entry.TypeInstance.Type);
-            }
-
-            // Phase 9: Interface and member-to-type dependencies
-            foreach (var entry in typesToProcess)
-            {
-                TypeProcessor.AddClassDependencies(
-                    entry.TypeInstance.Type,
-                    entry.Definition,
-                    _domainResolver
-                );
-            }
-
-            // Phase 10: Backwards dependencies
-            foreach (var entry in typesToProcess)
-            {
-                TypeProcessor.AddBackwardsDependencies(entry.TypeInstance.Type);
-            }
-
-            // Phase 11: Register types with their namespaces
-            TypeProcessor.AddTypesToNamespaces(
-                _typesToProcess.Values.Select(entry => entry.TypeInstance.Type)
-            );
         }
     }
 }

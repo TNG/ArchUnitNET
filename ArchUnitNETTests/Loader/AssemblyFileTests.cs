@@ -6,6 +6,7 @@ using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 using ArchUnitNET.Domain;
 using ArchUnitNET.Domain.Dependencies;
+using ArchUnitNET.Domain.Exceptions;
 using ArchUnitNET.Domain.Extensions;
 using ArchUnitNET.Loader;
 using ClassNamespace;
@@ -15,9 +16,12 @@ using Xunit;
 namespace ArchUnitNETTests.Loader
 {
     /// <summary>
-    /// Loading assemblies from files: copies of an assembly, other versions of it, and files
-    /// that are gone once the architecture is built. Each test works on copies of ClassAssembly
-    /// in its own temporary directory.
+    /// Loading assemblies from files: copies of an assembly, other versions and other builds
+    /// of it, and files that are gone once the architecture is built. An assembly identity maps
+    /// to a single module of an architecture: copies of the same build are the same assembly,
+    /// different builds of the same assembly cannot be loaded together. References resolve
+    /// to the requested assemblies first. Each test works on copies of ClassAssembly in its
+    /// own temporary directory.
     /// </summary>
     public sealed class AssemblyFileTests : IDisposable
     {
@@ -48,6 +52,39 @@ namespace ArchUnitNETTests.Loader
                 .Build();
 
             AssertClosed(copy);
+        }
+
+        [Fact]
+        public void CopiesOfTheSameBuildAreLoadedOnce()
+        {
+            CopyTo("first", ClassAssemblyPath);
+            CopyTo("second", ClassAssemblyPath);
+
+            var architecture = new ArchLoader()
+                .LoadFilteredDirectory(_directory, "ClassAssembly.dll", SearchOption.AllDirectories)
+                .WithoutArchitectureCache()
+                .Build();
+
+            Assert.Single(architecture.Assemblies, x => x.Name == "ClassAssembly");
+            Assert.Single(
+                architecture.Types,
+                type => type.FullName == typeof(RegularClass).FullName
+            );
+        }
+
+        [Fact]
+        public void DifferentBuildsOfAnAssemblyCannotBeLoadedTogether()
+        {
+            CopyTo("first", ClassAssemblyPath);
+            CopyAsOtherBuild("second", ClassAssemblyPath);
+
+            var loader = new ArchLoader()
+                .LoadFilteredDirectory(_directory, "ClassAssembly.dll", SearchOption.AllDirectories)
+                .WithoutArchitectureCache();
+
+            var exception = Assert.Throws<AmbiguousAssemblyException>(() => loader.Build());
+            Assert.Contains(Path.Combine(_directory, "first"), exception.Message);
+            Assert.Contains(Path.Combine(_directory, "second"), exception.Message);
         }
 
         [Fact]
@@ -88,20 +125,185 @@ namespace ArchUnitNETTests.Loader
         }
 
         /// <summary>
-        /// As above, but the loaded file is a different build of the referenced assembly. It
-        /// has the same identity, so it is the already loaded assembly as well.
+        /// All requested files are loaded before references are resolved, so the reference
+        /// of LoaderAssembly to ClassAssembly resolves to the requested build, no matter in
+        /// which order the files were requested.
         /// </summary>
-        [Fact]
-        public void OtherBuildOfAResolvedReferenceIsTheReferencedAssembly()
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ReferenceResolvesToTheRequestedBuild(bool requestOtherBuildFirst)
         {
             var otherBuild = CopyAsOtherBuild("other-build", ClassAssemblyPath);
+            var otherBuildDirectory = Path.GetDirectoryName(otherBuild);
 
-            var architecture = LoadUserOfRegularClass()
-                .LoadFilteredDirectory(_directory, "ClassAssembly.dll", SearchOption.AllDirectories)
+            var loader = new ArchLoader().WithoutArchitectureCache();
+            if (requestOtherBuildFirst)
+            {
+                loader = loader.LoadFilteredDirectory(otherBuildDirectory, "ClassAssembly.dll");
+            }
+
+            loader = loader.LoadNamespacesWithinAssembly(
+                typeof(UserOfRegularClass).Assembly,
+                typeof(UserOfRegularClass).Namespace
+            );
+            if (!requestOtherBuildFirst)
+            {
+                loader = loader.LoadFilteredDirectory(otherBuildDirectory, "ClassAssembly.dll");
+            }
+
+            AssertDependencyTargetsLoadedRegularClass(loader.Build());
+            AssertClosed(otherBuild);
+        }
+
+        /// <summary>
+        /// A file in a search directory is only used for a reference if the referenced
+        /// assembly is not requested. Another build of a requested assembly in a search
+        /// directory is never opened.
+        /// </summary>
+        [Fact]
+        public void OtherBuildInASearchDirectoryIsIgnoredForARequestedAssembly()
+        {
+            CopyAsOtherBuild("stale", ClassAssemblyPath);
+
+            var architecture = new ArchLoader()
+                .LoadFilteredDirectory(
+                    _directory,
+                    "NoSuchAssembly*.dll",
+                    SearchOption.AllDirectories
+                )
+                .LoadNamespacesWithinAssembly(
+                    typeof(UserOfRegularClass).Assembly,
+                    typeof(UserOfRegularClass).Namespace
+                )
+                .LoadAssembly(typeof(RegularClass).Assembly)
+                .WithoutArchitectureCache()
                 .Build();
 
             AssertDependencyTargetsLoadedRegularClass(architecture);
-            AssertClosed(otherBuild);
+        }
+
+        /// <summary>
+        /// Another version of a requested assembly in a search directory is never used for a
+        /// reference to the requested version.
+        /// </summary>
+        [Fact]
+        public void OtherVersionInASearchDirectoryIsIgnoredForARequestedAssembly()
+        {
+            CopyWithMajorVersion("", ClassAssemblyPath, 99);
+
+            var architecture = new ArchLoader()
+                .LoadFilteredDirectory(_directory, "NoSuchAssembly*.dll")
+                .LoadNamespacesWithinAssembly(
+                    typeof(UserOfRegularClass).Assembly,
+                    typeof(UserOfRegularClass).Namespace
+                )
+                .LoadAssembly(typeof(RegularClass).Assembly)
+                .WithoutArchitectureCache()
+                .Build();
+
+            AssertDependencyTargetsLoadedRegularClass(architecture);
+        }
+
+        /// <summary>
+        /// A referenced assembly that is not requested is searched in the search directories.
+        /// A file with the referenced version is preferred over other versions.
+        /// </summary>
+        [Fact]
+        public void ReferencedVersionIsPreferredOverOtherVersions()
+        {
+            // The directory with the other version is searched first.
+            CopyWithMajorVersion("other", ClassAssemblyPath, 99);
+            CopyTo("referenced", ClassAssemblyPath);
+
+            var architecture = new ArchLoader()
+                .LoadFilteredDirectory(Path.Combine(_directory, "other"), "NoSuchAssembly*.dll")
+                .LoadFilteredDirectory(
+                    Path.Combine(_directory, "referenced"),
+                    "NoSuchAssembly*.dll"
+                )
+                .LoadNamespacesWithinAssembly(
+                    typeof(UserOfRegularClass).Assembly,
+                    typeof(UserOfRegularClass).Namespace
+                )
+                .WithoutArchitectureCache()
+                .Build();
+
+            var regularClass = architecture.ReferencedTypes.Single(type =>
+                type.FullName == typeof(RegularClass).FullName
+            );
+            Assert.Equal(typeof(RegularClass).Assembly.FullName, regularClass.Assembly.FullName);
+        }
+
+        /// <summary>
+        /// Like the runtime, a reference is never resolved to a lower version of the
+        /// referenced assembly, even if that version is loaded. The reference resolves to the
+        /// referenced version in the output directory instead, which is not requested.
+        /// </summary>
+        [Fact]
+        public void LowerLoadedVersionIsNotUsedForAReference()
+        {
+            CopyWithMajorVersion("", ClassAssemblyPath, 0);
+
+            var architecture = new ArchLoader()
+                .LoadFilteredDirectory(_directory, "ClassAssembly.dll")
+                .LoadNamespacesWithinAssembly(
+                    typeof(UserOfRegularClass).Assembly,
+                    typeof(UserOfRegularClass).Namespace
+                )
+                .WithoutArchitectureCache()
+                .Build();
+
+            var loadedClass = architecture.Types.Single(type =>
+                type.FullName == typeof(RegularClass).FullName
+            );
+            Assert.Contains("Version=0.", loadedClass.Assembly.FullName);
+            var dependency = architecture
+                .GetClassOfType(typeof(UserOfRegularClass))
+                .GetFieldMembers()
+                .Single()
+                .MemberDependencies.OfType<FieldTypeDependency>()
+                .Single();
+            Assert.NotSame(loadedClass, dependency.Target);
+            Assert.Equal(
+                typeof(RegularClass).Assembly.FullName,
+                dependency.Target.Assembly.FullName
+            );
+            Assert.Empty(loadedClass.BackwardsDependencies);
+        }
+
+        /// <summary>
+        /// Reference assemblies (e.g. in obj/ref) have the identity of the assembly they were
+        /// built with, but no method bodies. They are skipped when a directory is loaded.
+        /// </summary>
+        [Fact]
+        public void ReferenceAssembliesAreNotLoaded()
+        {
+            var output = Path.Combine(
+                AppContext.BaseDirectory,
+                "FilteredDirectoryLoaderTestAssembly"
+            );
+            var reference = Path.Combine(
+                AppContext.BaseDirectory,
+                "FilteredDirectoryLoaderTestAssemblyReference"
+            );
+            const string fileName = "FilteredDirectoryLoaderTestAssembly.dll";
+            CopyTo("bin", Path.Combine(output, fileName));
+            CopyTo(Path.Combine("obj", "ref"), Path.Combine(reference, fileName));
+
+            var architecture = new ArchLoader()
+                .LoadFilteredDirectory(_directory, fileName, SearchOption.AllDirectories)
+                .WithoutArchitectureCache()
+                .Build();
+
+            var constructor = architecture
+                .Types.Single(type => type.FullName == "FilteredDirectoryLoaderTestAssembly.Class1")
+                .GetMethodMembers()
+                .Single(method => method.IsConstructor());
+            Assert.Contains(
+                constructor.MemberDependencies.OfType<MethodCallDependency>(),
+                dependency => dependency.Target.Name == "LoggerConfiguration"
+            );
         }
 
         [Fact]
@@ -141,7 +343,9 @@ namespace ArchUnitNETTests.Loader
 
         private static void AssertDependencyTargetsLoadedRegularClass(Architecture architecture)
         {
-            var regularClass = architecture.GetClassOfType(typeof(RegularClass));
+            var regularClass = architecture.Types.Single(type =>
+                type.FullName == typeof(RegularClass).FullName
+            );
             var dependency = architecture
                 .GetClassOfType(typeof(UserOfRegularClass))
                 .GetFieldMembers()
@@ -150,7 +354,6 @@ namespace ArchUnitNETTests.Loader
                 .Single();
             Assert.Same(regularClass, dependency.Target);
             Assert.Contains(dependency, regularClass.BackwardsDependencies);
-            Assert.Single(architecture.Assemblies, x => x.Name == "ClassAssembly");
         }
 
         private static ArchLoader LoadUserOfRegularClass()
@@ -174,6 +377,15 @@ namespace ArchUnitNETTests.Loader
         /// </summary>
         private void CopyWithMajorVersion(string subdirectory, string file, ushort major)
         {
+            WriteTo(subdirectory, file, WithMajorVersion(file, major));
+        }
+
+        /// <summary>
+        /// The bytes of the assembly with another major version, as if a newer version of it
+        /// had been built.
+        /// </summary>
+        internal static byte[] WithMajorVersion(string file, ushort major)
+        {
             int offset;
             using (var peReader = new PEReader(File.OpenRead(file)))
             {
@@ -187,7 +399,7 @@ namespace ArchUnitNETTests.Loader
 
             var bytes = File.ReadAllBytes(file);
             BitConverter.GetBytes(major).CopyTo(bytes, offset);
-            WriteTo(subdirectory, file, bytes);
+            return bytes;
         }
 
         /// <summary>
@@ -195,6 +407,15 @@ namespace ArchUnitNETTests.Loader
         /// from different sources.
         /// </summary>
         private string CopyAsOtherBuild(string subdirectory, string file)
+        {
+            return WriteTo(subdirectory, file, OtherBuildOf(file));
+        }
+
+        /// <summary>
+        /// The bytes of the assembly with a different module version id, as if it had been
+        /// built from different sources.
+        /// </summary>
+        internal static byte[] OtherBuildOf(string file)
         {
             Guid mvid;
             using (var peReader = new PEReader(File.OpenRead(file)))
@@ -209,7 +430,7 @@ namespace ArchUnitNETTests.Loader
             Assert.True(index >= 0);
             Assert.Equal(-1, IndexOf(bytes, pattern, index + 1));
             bytes[index] ^= 0xFF;
-            return WriteTo(subdirectory, file, bytes);
+            return bytes;
         }
 
         private string WriteTo(string subdirectory, string file, byte[] bytes)

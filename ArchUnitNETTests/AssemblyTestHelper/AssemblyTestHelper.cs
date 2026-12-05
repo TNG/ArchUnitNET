@@ -46,8 +46,8 @@ public abstract class AssemblyTestHelper
     }
 
     /// <summary>
-    /// Evaluation results come out in loader order, which derives from Mono.Cecil's traversal: deterministic
-    /// per build, but not contractually stable across Cecil or runtime upgrades. Sorting here keeps the
+    /// Evaluation results come out in loader order, which derives from the order of the metadata tables:
+    /// deterministic per build, but not contractually stable across compiler or runtime upgrades. Sorting here keeps the
     /// snapshots stable without touching <see cref="EvaluationResultExtensions.ToErrorMessage"/>, which is
     /// production output.
     /// </summary>

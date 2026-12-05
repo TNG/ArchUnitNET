@@ -76,6 +76,14 @@
     >
       <Output TaskParameter="DestinationFiles" ItemName="FileWrites" />
     </Copy>
+    <!-- The reference assembly, for the tests that make sure reference assemblies are skipped. -->
+    <Copy
+      SourceFiles="@(FilteredDirectoryLoaderTestAssemblyFile->'%(ReferenceAssembly)')"
+      DestinationFolder="$(OutDir)FilteredDirectoryLoaderTestAssemblyReference"
+      SkipUnchangedFiles="true"
+    >
+      <Output TaskParameter="DestinationFiles" ItemName="FileWrites" />
+    </Copy>
   </Target>
   <!-- Windows-only C++/CLI dependency -->
   <ItemGroup Condition="'$(OS)' == 'Windows_NT'">
