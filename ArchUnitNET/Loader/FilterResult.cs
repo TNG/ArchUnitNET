@@ -1,12 +1,10 @@
-using Mono.Cecil;
-
 namespace ArchUnitNET.Loader
 {
     /// <summary>
     /// Type of delegate to control assemblies loading
     /// </summary>
-    /// <param name="assemblyDefinition">Current assembly definition</param>
-    public delegate FilterResult FilterFunc(AssemblyDefinition assemblyDefinition);
+    /// <param name="assembly">The assembly to decide about</param>
+    public delegate FilterResult FilterFunc(AssemblyCandidate assembly);
 
     /// <summary>
     /// Filter function result options

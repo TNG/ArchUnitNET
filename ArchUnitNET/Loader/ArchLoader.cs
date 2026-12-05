@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using ArchUnitNET.Domain;
 using ArchUnitNET.Domain.Extensions;
 using Mono.Cecil;
@@ -371,7 +372,7 @@ namespace ArchUnitNET.Loader
                     assemblyResolver.Resolve(currentAssemblyReference)
                     ?? throw new AssemblyResolutionException(currentAssemblyReference);
 
-                var filterResult = filterFunc?.Invoke(assemblyDefinition);
+                var filterResult = filterFunc?.Invoke(CreateCandidate(assemblyDefinition));
                 if (filterResult?.LoadThisAssembly != false)
                 {
                     archBuilder.AddAssembly(assemblyDefinition, false);
@@ -399,6 +400,25 @@ namespace ArchUnitNET.Loader
             {
                 //Failed to resolve assembly, skip it
             }
+        }
+
+        private static AssemblyCandidate CreateCandidate(AssemblyDefinition assemblyDefinition)
+        {
+            var name = assemblyDefinition.Name;
+            var publicKeyToken = new StringBuilder(16);
+            foreach (var b in name.PublicKeyToken ?? Array.Empty<byte>())
+            {
+                publicKeyToken.Append(b.ToString("x2"));
+            }
+
+            return new AssemblyCandidate(
+                name.Name,
+                name.FullName,
+                name.Version,
+                name.Culture ?? string.Empty,
+                publicKeyToken.ToString(),
+                Path.GetFullPath(assemblyDefinition.MainModule.FileName)
+            );
         }
     }
 }

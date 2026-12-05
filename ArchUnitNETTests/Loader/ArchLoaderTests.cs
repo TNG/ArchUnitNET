@@ -280,7 +280,7 @@ namespace ArchUnitNETTests.Loader
         public void LoadAssembliesRecursivelyWithCustomFilter()
         {
             FilterFunc filterFunc = assembly =>
-                assembly.Name.Name.StartsWith("ArchUnit")
+                assembly.Name.StartsWith("ArchUnit")
                     ? FilterResult.LoadAndContinue
                     : FilterResult.DontLoadAndStop;
             var loader = new ArchLoader();
@@ -295,11 +295,43 @@ namespace ArchUnitNETTests.Loader
         }
 
         [Fact]
+        public void FilterFuncReceivesTheIdentityOfTheAssembly()
+        {
+            var candidates = new List<AssemblyCandidate>();
+            new ArchLoader()
+                .LoadAssembliesRecursively(
+                    new[] { typeof(BaseClass).Assembly },
+                    assembly =>
+                    {
+                        candidates.Add(assembly);
+                        return FilterResult.DontLoadAndStop;
+                    }
+                )
+                .Build();
+
+            var expected = typeof(Architecture).Assembly.GetName();
+            var candidate = Assert.Single(candidates, c => c.Name == expected.Name);
+            Assert.Equal(expected.FullName, candidate.FullName);
+            Assert.Equal(expected.Version, candidate.Version);
+            Assert.Equal(string.Empty, candidate.Culture);
+            Assert.Equal(
+                string.Concat(expected.GetPublicKeyToken().Select(b => b.ToString("x2"))),
+                candidate.PublicKeyToken
+            );
+            Assert.Equal(16, candidate.PublicKeyToken.Length);
+            Assert.Equal(
+                Path.GetFullPath(typeof(Architecture).Assembly.Location),
+                candidate.FilePath
+            );
+            Assert.Equal(candidate.FullName, candidate.ToString());
+        }
+
+        [Fact]
         public void LoadAssembliesRecursively_NestedDependencyOnly()
         {
             FilterFunc filterFunc = assembly =>
             {
-                if (assembly.Name.Name == "ArchUnitNet")
+                if (assembly.Name == "ArchUnitNet")
                     return FilterResult.LoadAndStop;
 
                 return FilterResult.SkipAndContinue;
