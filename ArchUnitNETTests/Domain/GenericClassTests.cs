@@ -72,6 +72,26 @@ namespace ArchUnitNETTests.Domain
         }
 
         [Fact]
+        public void GenericArgumentKeepsArrayDimensions()
+        {
+            var field = Architecture
+                .GetClassOfType(typeof(InvokesGenericClassWithArrays))
+                .GetFieldMembersWithName(
+                    nameof(InvokesGenericClassWithArrays.ArrayGenericArguments)
+                )
+                .Single();
+
+            var arguments = field.GenericArguments.ToList();
+            Assert.Equal(2, arguments.Count);
+            Assert.True(arguments[0].IsArray);
+            Assert.Equal(new[] { 1 }, arguments[0].ArrayDimensions);
+            Assert.True(arguments[1].IsArray);
+            Assert.Equal(new[] { 2, 1 }, arguments[1].ArrayDimensions);
+            Assert.All(arguments, argument => Assert.Equal("System.Int32", argument.Type.FullName));
+            Assert.NotEqual(arguments[0], arguments[1]);
+        }
+
+        [Fact]
         public void GenericTypeParametersFound()
         {
             Assert.NotEmpty(_classWithGenericParameters.GenericParameters);
@@ -88,5 +108,10 @@ namespace ArchUnitNETTests.Domain
     {
         public ClassWithGenericParameters<Guid> GuidGenericArgument =
             new ClassWithGenericParameters<Guid>();
+    }
+
+    public class InvokesGenericClassWithArrays
+    {
+        public Dictionary<int[], int[,][]> ArrayGenericArguments;
     }
 }
