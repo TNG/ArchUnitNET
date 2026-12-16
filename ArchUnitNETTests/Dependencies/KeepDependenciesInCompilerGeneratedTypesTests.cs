@@ -1,9 +1,12 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 using ArchUnitNET.Domain;
 using ArchUnitNET.Domain.Extensions;
 using ArchUnitNET.Loader;
+using ArchUnitNET.xUnit;
 using Xunit;
+using static ArchUnitNET.Fluent.ArchRuleDefinition;
 
 namespace ArchUnitNETTests.Dependencies
 {
@@ -82,6 +85,39 @@ namespace ArchUnitNETTests.Dependencies
             Assert.Contains(_genericArgumentClass, methodTypeDependencies);
         }
 
+        [Fact]
+        public void GenericLambdaDoesNotExposeItsTypeParameterAsADependency()
+        {
+            var fixtureType = typeof(GenericPairPipeline);
+            Types()
+                .That()
+                .HaveFullName(fixtureType.FullName)
+                .Should()
+                .FollowCustomCondition(
+                    type =>
+                        type.GetTypeDependencies()
+                            .Select(dependency => dependency.Namespace.FullName)
+                            .All(name =>
+                                name == fixtureType.Namespace
+                                || name.StartsWith("System", StringComparison.Ordinal)
+                            ),
+                    "only depend on types in the fixture or System namespaces",
+                    "depends on a type outside the allowed namespaces"
+                )
+                .Check(Architecture);
+
+            var method = Architecture
+                .GetClassOfType(fixtureType)
+                .GetMethodMembers()
+                .Single(member => member.IsGeneric);
+            Assert.Contains(Assert.Single(method.GenericParameters), method.GetTypeDependencies());
+            Assert.Contains(
+                method.GetCalledMethods(),
+                calledMethod =>
+                    calledMethod.DeclaringType.FullName == typeof(GenericPairHelper).FullName
+            );
+        }
+
         [Fact(
             Skip = "Fails because the string is created with OpCode Ldstr which has no TypeReference as Operand"
         )]
@@ -148,6 +184,19 @@ namespace ArchUnitNETTests.Dependencies
     }
 
     internal class GenericArgumentClass { }
+
+    internal class GenericPairPipeline
+    {
+        private readonly GenericPairHelper _helper = new GenericPairHelper();
+
+        public IEnumerable<T> Flatten<T>(IEnumerable<(T First, T Second)> pairs) =>
+            pairs.SelectMany(pair => _helper.Combine(pair.First, pair.Second));
+    }
+
+    internal class GenericPairHelper
+    {
+        public IEnumerable<T> Combine<T>(T first, T second) => new[] { first, second };
+    }
 
     internal class ClassWithIndexingDependency
     {

@@ -199,7 +199,10 @@ namespace ArchUnitNET.Loader
             {
                 return existingTypeInstance;
             }
-            var isCompilerGenerated = genericParameter.IsCompilerGenerated();
+            // A generated method on a user-defined type can declare a parameter named T.
+            var isCompilerGenerated =
+                genericParameter.IsCompilerGenerated()
+                || (declarerIsMethod && genericParameter.DeclaringMethod.IsCompilerGenerated());
             var variance = genericParameter.GetVariance();
             var typeConstraints = genericParameter.Constraints.Select(con =>
                 GetOrCreateStubTypeInstanceFromTypeReference(con.ConstraintType)
