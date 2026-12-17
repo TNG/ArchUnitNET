@@ -118,6 +118,20 @@ namespace ArchUnitNETTests.Loader
         }
 
         /// <summary>
+        /// FilteredDirectoryLoaderTestAssembly uses Serilog, which is a package reference
+        /// and therefore not in the loaded directory either. Its types are unavailable types
+        /// that still know the assembly they come from.
+        /// </summary>
+        [Fact]
+        public void TypeOfUnavailablePackageIsUnavailableTypeOfItsAssembly()
+        {
+            var loggerType = Architecture.ReferencedTypes.WhereFullNameIs("Serilog.ILogger");
+
+            Assert.IsType<UnavailableType>(loggerType);
+            Assert.Equal("Serilog", loggerType.Assembly.Name);
+        }
+
+        /// <summary>
         /// End-to-end check that <see cref="ArchLoader" /> can load and build an architecture
         /// from FilteredDirectoryLoaderTestAssembly, including its direct dependencies,
         /// when one of those dependencies (FilteredDirectoryUnavailableTypesAssembly) cannot be
