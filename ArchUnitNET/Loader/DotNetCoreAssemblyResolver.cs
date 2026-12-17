@@ -12,6 +12,12 @@ namespace ArchUnitNET.Loader
     {
         private readonly DefaultAssemblyResolver _defaultAssemblyResolver;
         private readonly Dictionary<string, AssemblyDefinition> _libraries;
+
+        // Assemblies that were read while an assembly with the same name was already
+        // registered. They are not used to resolve references, but they hold their file open
+        // until they are disposed.
+        private readonly List<AssemblyDefinition> _unregisteredAssemblies =
+            new List<AssemblyDefinition>();
         public string AssemblyPath { get; set; } = "";
 
         public DotNetCoreAssemblyResolver()
@@ -80,11 +86,19 @@ namespace ArchUnitNET.Loader
             GC.SuppressFinalize(this);
         }
 
+        /// <summary>
+        /// Registers an assembly that was read from a file. The resolver disposes it, also
+        /// when an assembly with the same name is already registered.
+        /// </summary>
         public void AddLib([NotNull] AssemblyDefinition moduleAssembly)
         {
-            if (!_libraries.ContainsKey(moduleAssembly.FullName))
+            if (!_libraries.TryGetValue(moduleAssembly.FullName, out var registered))
             {
                 _libraries.Add(moduleAssembly.FullName, moduleAssembly);
+            }
+            else if (registered != moduleAssembly)
+            {
+                _unregisteredAssemblies.Add(moduleAssembly);
             }
         }
 
@@ -113,6 +127,7 @@ namespace ArchUnitNET.Loader
             }
 
             _libraries.Values.ForEach(def => def.Dispose());
+            _unregisteredAssemblies.ForEach(def => def.Dispose());
         }
     }
 }
