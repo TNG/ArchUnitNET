@@ -37,7 +37,7 @@
     <ProjectReference Include="..\TestAssemblies\ClassAssembly\ClassAssembly.csproj" />
     <ProjectReference Include="..\TestAssemblies\SlicesTestAssembly\SlicesTestAssembly.csproj" />
     <ProjectReference Include="..\TestAssemblies\OptimizedAssembly\OptimizedAssembly.csproj" />
-    <ProjectReference Include="..\TestAssemblies\FunctionPointerAssembly\FunctionPointerAssembly.csproj" />
+    <ProjectReference Include="..\TestAssemblies\LoaderAssembly\LoaderAssembly.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />

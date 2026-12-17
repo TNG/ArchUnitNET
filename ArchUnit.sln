@@ -67,7 +67,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "SlicesTestAssembly", "TestA
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "OptimizedAssembly", "TestAssemblies\OptimizedAssembly\OptimizedAssembly.csproj", "{74857E33-09C5-43C7-AA27-E9373DEC1380}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "FunctionPointerAssembly", "TestAssemblies\FunctionPointerAssembly\FunctionPointerAssembly.csproj", "{B842CBE7-3508-416A-AF20-6CB8B1C00ED9}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LoaderAssembly", "TestAssemblies\LoaderAssembly\LoaderAssembly.csproj", "{B842CBE7-3508-416A-AF20-6CB8B1C00ED9}"
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Solution Items", "Solution Items", "{A780B3D6-C525-4270-ABF1-63BA65EA1593}"
 	ProjectSection(SolutionItems) = preProject
