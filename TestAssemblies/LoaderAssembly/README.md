@@ -2,7 +2,12 @@
 
 Example types for the loader tests in ArchUnitNETTests, one namespace per topic:
 
+- `LoaderNamespace.AssemblyCopies`: `AssemblyFileTests`
 - `LoaderNamespace.FunctionPointers`: `FunctionPointerTests`
+- `LoaderNamespace.ResolvedReferences`: `ResolvedReferenceTests`
+
+The assembly references `ClassAssembly`, so that the examples in
+`LoaderNamespace.AssemblyCopies` have a resolved reference to another test assembly.
 
 New examples for loader tests go here, unless they need other build settings. Those
 stay in test assemblies of their own:
