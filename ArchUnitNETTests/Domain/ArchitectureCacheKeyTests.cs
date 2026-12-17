@@ -1,7 +1,6 @@
 using ArchUnitNET.Domain;
 using ArchUnitNETTests.Domain.Dependencies.Attributes;
 using ArchUnitNETTests.Domain.Dependencies.Members;
-using Mono.Cecil;
 using Xunit;
 
 namespace ArchUnitNETTests.Domain
@@ -10,16 +9,12 @@ namespace ArchUnitNETTests.Domain
     {
         public ArchitectureCacheKeyTests()
         {
-            _baseClassModuleName = ModuleDefinition
-                .ReadModule(typeof(BaseClass).Assembly.Location, new ReaderParameters())
-                .Name;
+            _baseClassModuleName = typeof(BaseClass).Assembly.ManifestModule.ScopeName;
 
-            _architectureCacheTestsClassModuleName = ModuleDefinition
-                .ReadModule(
-                    typeof(ArchitectureCacheTests).Assembly.Location,
-                    new ReaderParameters()
-                )
-                .Name;
+            _architectureCacheTestsClassModuleName = typeof(ArchitectureCacheTests)
+                .Assembly
+                .ManifestModule
+                .ScopeName;
 
             _memberDependencyTests = typeof(BodyTypeMemberDependencyTests).Namespace;
             _attributeDependencyTests = typeof(AttributeDependencyTests).Namespace;

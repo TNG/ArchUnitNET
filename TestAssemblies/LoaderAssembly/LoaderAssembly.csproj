@@ -10,4 +10,7 @@
     <AssemblyOriginatorKeyFile>..\..\strongNameKey.snk</AssemblyOriginatorKeyFile>
     <AssemblyVersion>1.0.0.0</AssemblyVersion>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\ClassAssembly\ClassAssembly.csproj" />
+  </ItemGroup>
 </Project>
