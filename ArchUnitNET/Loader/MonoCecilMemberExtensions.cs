@@ -374,7 +374,9 @@ namespace ArchUnitNET.Loader
                 return Public;
             }
 
-            if (methodDefinition.IsPrivate)
+            // Compiler-controlled (PrivateScope) methods can only be referenced from within
+            // their own module, so they are treated as private.
+            if (methodDefinition.IsPrivate || methodDefinition.IsCompilerControlled)
             {
                 return Private;
             }

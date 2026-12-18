@@ -1,6 +1,8 @@
 using System.Linq;
 using ArchUnitNET.Domain;
 using ArchUnitNET.Domain.Extensions;
+using ArchUnitNET.Loader;
+using Mono.Cecil;
 using Xunit;
 using static ArchUnitNETTests.StaticTestArchitectures;
 
@@ -99,6 +101,24 @@ namespace ArchUnitNETTests.Loader
                 method.ParameterInstances,
                 p => Assert.Contains("CustomType", p.Type.FullName)
             );
+        }
+
+        [Fact]
+        public void GetVisibility_CompilerControlledMethodIsPrivate()
+        {
+            // e.g. the static constructor Avalonia's XAML compiler emits on XamlIlHelpers
+            var module = ModuleDefinition.CreateModule("Test", ModuleKind.Dll);
+            var method = new MethodDefinition(
+                ".cctor",
+                MethodAttributes.CompilerControlled
+                    | MethodAttributes.Static
+                    | MethodAttributes.HideBySig
+                    | MethodAttributes.SpecialName
+                    | MethodAttributes.RTSpecialName,
+                module.TypeSystem.Void
+            );
+
+            Assert.Equal(Visibility.Private, method.GetVisibility());
         }
     }
 }
