@@ -150,38 +150,6 @@ namespace ArchUnitNETTests.Loader
             Assert.Equal(2, callCount);
         }
 
-        /// <summary>
-        /// Minimal IObjectProvider implementation for ArchLoader integration tests.
-        /// </summary>
-        private class TestObjectProvider : IObjectProvider<IType>
-        {
-            public TestObjectProvider(string description)
-            {
-                Description = description;
-            }
-
-            public string Description { get; }
-
-            public IEnumerable<IType> GetObjects(Architecture architecture)
-            {
-                return Enumerable.Empty<IType>();
-            }
-
-            public string FormatDescription(
-                string emptyDescription,
-                string singleDescription,
-                string multipleDescription
-            )
-            {
-                return Description;
-            }
-
-            public override int GetHashCode()
-            {
-                return Description != null ? Description.GetHashCode() : 0;
-            }
-        }
-
         [Fact]
         public void LoadAssemblies()
         {
@@ -299,6 +267,38 @@ namespace ArchUnitNETTests.Loader
                 .NotDependOnAnyTypesThat()
                 .ResideInAssembly(GetType().Assembly)
                 .Check(architecture);
+        }
+
+        /// <summary>
+        /// Minimal IObjectProvider implementation for ArchLoader integration tests.
+        /// </summary>
+        private class TestObjectProvider : IObjectProvider<IType>
+        {
+            public TestObjectProvider(string description)
+            {
+                Description = description;
+            }
+
+            public string Description { get; }
+
+            public IEnumerable<IType> GetObjects(Architecture architecture)
+            {
+                return Enumerable.Empty<IType>();
+            }
+
+            public string FormatDescription(
+                string emptyDescription,
+                string singleDescription,
+                string multipleDescription
+            )
+            {
+                return Description;
+            }
+
+            public override int GetHashCode()
+            {
+                return Description != null ? Description.GetHashCode() : 0;
+            }
         }
     }
 }
