@@ -9,6 +9,8 @@ namespace ArchUnitNET.Domain
         {
             Type = typeInstance.Type;
             GenericArguments = typeInstance.GenericArguments;
+            IsArray = typeInstance.IsArray;
+            ArrayDimensions = typeInstance.ArrayDimensions;
         }
 
         public IType Type { get; }
@@ -44,7 +46,8 @@ namespace ArchUnitNET.Domain
             }
 
             return Equals(Type, other.Type)
-                && GenericArguments.SequenceEqual(other.GenericArguments);
+                && GenericArguments.SequenceEqual(other.GenericArguments)
+                && ArrayDimensions.SequenceEqual(other.ArrayDimensions);
         }
 
         public override int GetHashCode()
@@ -55,6 +58,10 @@ namespace ArchUnitNET.Domain
                 hashCode = GenericArguments.Aggregate(
                     hashCode,
                     (current, type) => (current * 397) ^ (type != null ? type.GetHashCode() : 0)
+                );
+                hashCode = ArrayDimensions.Aggregate(
+                    hashCode,
+                    (current, dimension) => (current * 397) ^ dimension
                 );
                 return hashCode;
             }
