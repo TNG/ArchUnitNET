@@ -23,6 +23,9 @@ namespace ArchUnitNET.Loader.Metadata.Modules
 
         public string ModuleName(int moduleId) => _registry.Module(moduleId).ModuleName;
 
+        /// <summary>The module version id, which is unique per build of the module.</summary>
+        public Guid Mvid(int moduleId) => _registry.Module(moduleId).Mvid;
+
         public AssemblyReferenceData[] AssemblyReferences(int moduleId) =>
             _registry.Module(moduleId).AssemblyReferences;
 

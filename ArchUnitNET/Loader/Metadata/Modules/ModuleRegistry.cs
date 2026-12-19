@@ -29,6 +29,10 @@ namespace ArchUnitNET.Loader.Metadata.Modules
         private readonly HashSet<string> _unresolvableReferences = new HashSet<string>(
             StringComparer.Ordinal
         );
+        private readonly List<(
+            string ReferenceFullName,
+            Guid ModuleVersionId
+        )> _searchedReferences = new List<(string ReferenceFullName, Guid ModuleVersionId)>();
         private readonly AssemblyLocator _locator = new AssemblyLocator();
         private readonly Action<ModuleData> _initializeModule;
         private int _typeCount;
@@ -180,6 +184,7 @@ namespace ArchUnitNET.Loader.Metadata.Modules
             }
 
             module = FindLoadedVersion(reference) ?? OpenCandidate(reference);
+            _searchedReferences.Add((reference.FullName, module?.Mvid ?? Guid.Empty));
             if (module == null)
             {
                 _unresolvableReferences.Add(reference.FullName);
@@ -189,6 +194,16 @@ namespace ArchUnitNET.Loader.Metadata.Modules
             _resolvedReferences.Add(reference.FullName, module);
             return reference.Resolved = module;
         }
+
+        /// <summary>
+        /// The references that were not resolved to a requested assembly of their identity,
+        /// but by searching, in the order they were resolved. Each comes with the module
+        /// version id of the module it was resolved to, or <see cref="Guid.Empty"/> if it
+        /// could not be resolved. Which module a search finds depends on the search
+        /// directories, the files in them and the modules loaded before.
+        /// </summary>
+        public IReadOnlyList<(string ReferenceFullName, Guid ModuleVersionId)> SearchedReferences =>
+            _searchedReferences;
 
         /// <summary>
         /// The loaded module of the referenced assembly with the lowest version that is not

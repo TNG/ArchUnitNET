@@ -1,3 +1,4 @@
+using System;
 using ArchUnitNET.Domain;
 using ArchUnitNETTests.Domain.Dependencies.Attributes;
 using ArchUnitNETTests.Domain.Dependencies.Members;
@@ -46,6 +47,61 @@ namespace ArchUnitNETTests.Domain
         public void ArchitectureCacheKeyIsEqualToItself()
         {
             Assert.True(_architectureCacheKey.Equals(_architectureCacheKey));
+        }
+
+        [Fact]
+        public void DifferentBuildsOfAModuleAreNotEqual()
+        {
+            _architectureCacheKey.Add(_baseClassModuleName, Guid.NewGuid(), null);
+            _duplicateArchitectureCacheKey.Add(_baseClassModuleName, Guid.NewGuid(), null);
+
+            Assert.NotEqual(_architectureCacheKey, _duplicateArchitectureCacheKey);
+        }
+
+        [Fact]
+        public void SameBuildOfAModuleIsEqual()
+        {
+            var moduleVersionId = Guid.NewGuid();
+            _architectureCacheKey.Add(_baseClassModuleName, moduleVersionId, null);
+            _duplicateArchitectureCacheKey.Add(_baseClassModuleName, moduleVersionId, null);
+
+            Assert.Equal(_architectureCacheKey, _duplicateArchitectureCacheKey);
+            Assert.Equal(
+                _architectureCacheKey.GetHashCode(),
+                _duplicateArchitectureCacheKey.GetHashCode()
+            );
+        }
+
+        [Fact]
+        public void KeysOfDifferentlyResolvedReferencesAreNotEqual()
+        {
+            const string reference =
+                "Library, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null";
+            _architectureCacheKey.Add(_baseClassModuleName, null);
+            _architectureCacheKey.AddResolvedReference(reference, Guid.NewGuid());
+            _duplicateArchitectureCacheKey.Add(_baseClassModuleName, null);
+            _duplicateArchitectureCacheKey.AddResolvedReference(reference, Guid.Empty);
+
+            Assert.NotEqual(_architectureCacheKey, _duplicateArchitectureCacheKey);
+            Assert.True(_architectureCacheKey.HasSameModules(_duplicateArchitectureCacheKey));
+        }
+
+        [Fact]
+        public void KeysOfAlikeResolvedReferencesAreEqual()
+        {
+            const string reference =
+                "Library, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null";
+            var moduleVersionId = Guid.NewGuid();
+            _architectureCacheKey.Add(_baseClassModuleName, null);
+            _architectureCacheKey.AddResolvedReference(reference, moduleVersionId);
+            _duplicateArchitectureCacheKey.Add(_baseClassModuleName, null);
+            _duplicateArchitectureCacheKey.AddResolvedReference(reference, moduleVersionId);
+
+            Assert.Equal(_architectureCacheKey, _duplicateArchitectureCacheKey);
+            Assert.Equal(
+                _architectureCacheKey.GetHashCode(),
+                _duplicateArchitectureCacheKey.GetHashCode()
+            );
         }
 
         [Fact]

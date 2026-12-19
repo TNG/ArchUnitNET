@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using ArchUnitNET.Loader.Metadata.Attributes;
 using ArchUnitNET.Loader.Metadata.Il;
 using ArchUnitNET.Loader.Metadata.Members;
@@ -128,6 +129,20 @@ namespace ArchUnitNET.Loader.Metadata
         /// </summary>
         public int Resolve(AssemblyReferenceData reference) =>
             _modules.ResolveModule(reference)?.Index ?? -1;
+
+        /// <summary>
+        /// Resolves the assembly reference with the given full name, like
+        /// <see cref="Resolve(AssemblyReferenceData)"/>.
+        /// </summary>
+        public int Resolve(string referenceFullName) =>
+            Resolve(AssemblyNames.ParseReference(referenceFullName));
+
+        /// <summary>
+        /// The references that were resolved by searching, with the module version ids of
+        /// the modules found (see <see cref="ModuleRegistry.SearchedReferences"/>).
+        /// </summary>
+        public IReadOnlyList<(string ReferenceFullName, Guid ModuleVersionId)> SearchedReferences =>
+            _modules.SearchedReferences;
 
         /// <summary>The loaded modules.</summary>
         public ModuleCatalog Modules { get; }

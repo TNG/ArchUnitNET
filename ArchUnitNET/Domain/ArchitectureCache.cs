@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace ArchUnitNET.Domain
 {
@@ -37,6 +39,17 @@ namespace ArchUnitNET.Domain
             return Cache.TryGetValue(architectureCacheKey, out var matchArchitecture)
                 ? matchArchitecture
                 : null;
+        }
+
+        /// <summary>
+        /// The keys of the cached architectures that were built from the same modules as
+        /// the given key, whatever their assembly references were resolved to.
+        /// </summary>
+        internal IEnumerable<ArchitectureCacheKey> KeysWithSameModules(
+            ArchitectureCacheKey architectureCacheKey
+        )
+        {
+            return Cache.Keys.Where(key => key.HasSameModules(architectureCacheKey));
         }
 
         /// <summary>

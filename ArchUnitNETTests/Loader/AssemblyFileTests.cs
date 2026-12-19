@@ -306,6 +306,51 @@ namespace ArchUnitNETTests.Loader
             );
         }
 
+        /// <summary>
+        /// The architecture cache tells the builds of an assembly apart, e.g. its Debug and
+        /// Release builds, which have the same name.
+        /// </summary>
+        [Fact]
+        public void CachedArchitectureOfOneBuildIsNotReturnedForAnotherBuild()
+        {
+            CopyTo("build", ClassAssemblyPath);
+            CopyAsOtherBuild("other-build", ClassAssemblyPath);
+
+            var architecture = LoadWithArchitectureCache("build");
+            var otherArchitecture = LoadWithArchitectureCache("other-build");
+
+            Assert.NotSame(architecture, otherArchitecture);
+            Assert.Same(architecture, LoadWithArchitectureCache("build"));
+            Assert.Same(otherArchitecture, LoadWithArchitectureCache("other-build"));
+        }
+
+        /// <summary>
+        /// The architecture cache tells apart the builds that references were resolved to.
+        /// LoaderAssembly references ClassAssembly, which is found next to it in one directory
+        /// and in the test output for the other.
+        /// </summary>
+        [Fact]
+        public void CachedArchitectureIsNotReturnedIfAReferenceResolvesToAnotherBuild()
+        {
+            var loaderAssemblyPath = typeof(UserOfRegularClass).Assembly.Location;
+            CopyTo("alone", loaderAssemblyPath);
+            CopyTo("with-other-build", loaderAssemblyPath);
+            CopyAsOtherBuild("with-other-build", ClassAssemblyPath);
+
+            var architecture = LoadWithArchitectureCache("alone", "LoaderAssembly.dll");
+            var otherArchitecture = LoadWithArchitectureCache(
+                "with-other-build",
+                "LoaderAssembly.dll"
+            );
+
+            Assert.NotSame(architecture, otherArchitecture);
+            Assert.Same(architecture, LoadWithArchitectureCache("alone", "LoaderAssembly.dll"));
+            Assert.Same(
+                otherArchitecture,
+                LoadWithArchitectureCache("with-other-build", "LoaderAssembly.dll")
+            );
+        }
+
         [Fact]
         public void NamesAreAvailableAfterTheAssemblyFileIsGone()
         {
@@ -364,6 +409,16 @@ namespace ArchUnitNETTests.Loader
                     typeof(UserOfRegularClass).Namespace
                 )
                 .WithoutArchitectureCache();
+        }
+
+        private Architecture LoadWithArchitectureCache(
+            string subdirectory,
+            string fileName = "ClassAssembly.dll"
+        )
+        {
+            return new ArchLoader()
+                .LoadFilteredDirectory(Path.Combine(_directory, subdirectory), fileName)
+                .Build();
         }
 
         private string CopyTo(string subdirectory, string file)

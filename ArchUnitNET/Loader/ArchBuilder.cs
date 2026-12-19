@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using ArchUnitNET.Domain;
@@ -79,7 +80,11 @@ namespace ArchUnitNET.Loader
         /// </summary>
         public void LoadTypesForModule(int moduleId, string namespaceFilter)
         {
-            _architectureCacheKey.Add(_metadata.Modules.ModuleName(moduleId), namespaceFilter);
+            _architectureCacheKey.Add(
+                _metadata.Modules.ModuleName(moduleId),
+                _metadata.Modules.Mvid(moduleId),
+                namespaceFilter
+            );
             _modulesToLoad.Add((moduleId, namespaceFilter));
         }
 
@@ -96,7 +101,7 @@ namespace ArchUnitNET.Loader
 
             if (!skipArchitectureCache)
             {
-                var architecture = _architectureCache.TryGetArchitecture(_architectureCacheKey);
+                var architecture = TryGetCachedArchitecture();
                 if (architecture != null)
                 {
                     return architecture;
@@ -128,10 +133,52 @@ namespace ArchUnitNET.Loader
 
             if (!skipArchitectureCache)
             {
+                foreach (var (referenceFullName, moduleVersionId) in _metadata.SearchedReferences)
+                {
+                    _architectureCacheKey.AddResolvedReference(referenceFullName, moduleVersionId);
+                }
+
                 _architectureCache.Add(_architectureCacheKey, newArchitecture);
             }
 
             return newArchitecture;
+        }
+
+        /// <summary>
+        /// Returns a cached architecture of the same modules whose assembly references
+        /// resolve to the same builds as when it was built, or null. The references are
+        /// resolved again in the order they were resolved then, as the modules found
+        /// before can decide which module a reference resolves to.
+        /// </summary>
+        private Architecture TryGetCachedArchitecture()
+        {
+            foreach (
+                var key in _architectureCache.KeysWithSameModules(_architectureCacheKey).ToList()
+            )
+            {
+                if (ResolvesAsBefore(key))
+                {
+                    return _architectureCache.TryGetArchitecture(key);
+                }
+            }
+
+            return null;
+        }
+
+        private bool ResolvesAsBefore(ArchitectureCacheKey key)
+        {
+            foreach (var (referenceFullName, moduleVersionId) in key.ResolvedReferences)
+            {
+                var moduleId = _metadata.Resolve(referenceFullName);
+                var resolvedModuleVersionId =
+                    moduleId < 0 ? Guid.Empty : _metadata.Modules.Mvid(moduleId);
+                if (resolvedModuleVersionId != moduleVersionId)
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         /// <summary>

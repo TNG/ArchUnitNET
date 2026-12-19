@@ -25,6 +25,22 @@ namespace ArchUnitNET.Loader.Metadata.Modules
         }
 
         /// <summary>
+        /// The assembly reference with the given full name, as it would be read from the
+        /// metadata of a referencing module.
+        /// </summary>
+        public static AssemblyReferenceData ParseReference(string fullName)
+        {
+            var name = new AssemblyName(fullName);
+            return new AssemblyReferenceData(
+                name.Name,
+                fullName,
+                name.Version ?? new Version(0, 0, 0, 0),
+                name.GetPublicKeyToken() ?? Array.Empty<byte>(),
+                (name.Flags & AssemblyNameFlags.Retargetable) != 0
+            );
+        }
+
+        /// <summary>
         /// Whether the assembly is a reference assembly, which only contains the public API
         /// of an assembly without method bodies (e.g. the files in obj/ref of a project).
         /// </summary>
