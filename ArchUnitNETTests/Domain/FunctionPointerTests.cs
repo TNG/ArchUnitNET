@@ -2,7 +2,7 @@ using System.Linq;
 using ArchUnitNET.Domain;
 using ArchUnitNET.Domain.Extensions;
 using ArchUnitNET.Fluent.Extensions;
-using FunctionPointerNamespace;
+using LoaderNamespace.FunctionPointers;
 using Xunit;
 using static ArchUnitNET.Fluent.ArchRuleDefinition;
 
@@ -11,7 +11,7 @@ namespace ArchUnitNETTests.Domain
     public class FunctionPointerTests
     {
         private static readonly Architecture Architecture =
-            StaticTestArchitectures.FunctionPointerArchitecture;
+            StaticTestArchitectures.LoaderArchitecture;
 
         private readonly IType _functionPointer;
 

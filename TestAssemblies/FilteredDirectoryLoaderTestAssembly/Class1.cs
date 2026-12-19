@@ -20,6 +20,9 @@ public class DerivedAttribute : BaseAttribute { }
 [Derived]
 public class ClassWithDerivedAttribute { }
 
+[EnumArgument(UnavailableEnum.Second, "text")]
+public class ClassWithUnavailableEnumAttribute { }
+
 public class UnavailableFieldAssigner
 {
     public void AssignUnavailableField()

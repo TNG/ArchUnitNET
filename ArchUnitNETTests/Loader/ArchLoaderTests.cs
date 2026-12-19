@@ -1,9 +1,7 @@
 ﻿extern alias DuplicateFullNameAssemblyAlias;
 extern alias OtherDuplicateFullNameAssemblyAlias;
 
-using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using ArchUnitNET.Domain;
 using ArchUnitNET.Domain.Extensions;
@@ -152,38 +150,6 @@ namespace ArchUnitNETTests.Loader
             Assert.Equal(2, callCount);
         }
 
-        /// <summary>
-        /// Minimal IObjectProvider implementation for ArchLoader integration tests.
-        /// </summary>
-        private class TestObjectProvider : IObjectProvider<IType>
-        {
-            public TestObjectProvider(string description)
-            {
-                Description = description;
-            }
-
-            public string Description { get; }
-
-            public IEnumerable<IType> GetObjects(Architecture architecture)
-            {
-                return Enumerable.Empty<IType>();
-            }
-
-            public string FormatDescription(
-                string emptyDescription,
-                string singleDescription,
-                string multipleDescription
-            )
-            {
-                return Description;
-            }
-
-            public override int GetHashCode()
-            {
-                return Description != null ? Description.GetHashCode() : 0;
-            }
-        }
-
         [Fact]
         public void LoadAssemblies()
         {
@@ -326,35 +292,36 @@ namespace ArchUnitNETTests.Loader
                 .Check(architecture);
         }
 
-        [Fact]
-        public void UnavailableTypeTest()
+        /// <summary>
+        /// Minimal IObjectProvider implementation for ArchLoader integration tests.
+        /// </summary>
+        private class TestObjectProvider : IObjectProvider<IType>
         {
-            // When loading an assembly from a file, there are situations where the assemblies dependencies are not
-            // available in the current AppDomain. This test checks that the loader does not throw an exception
-            // and that the unavailable types contain the correct assembly they come from.
-            var currentAssemblyPath = AppDomain.CurrentDomain.BaseDirectory[
-                ..AppDomain.CurrentDomain.BaseDirectory.IndexOf(
-                    @"ArchUnitNETTests",
-                    StringComparison.InvariantCulture
-                )
-            ];
-            var assemblySearchPath = Path.Combine([
-                currentAssemblyPath,
-                "TestAssemblies",
-                "FilteredDirectoryLoaderTestAssembly",
-            ]);
-            var architecture = new ArchLoader()
-                .LoadFilteredDirectory(
-                    assemblySearchPath,
-                    "FilteredDirectoryLoaderTestAssembly.dll",
-                    System.IO.SearchOption.AllDirectories
-                )
-                .Build();
-            Assert.Equal(4, architecture.Types.Count());
-            var loggerType = architecture.ReferencedTypes.WhereFullNameIs("Serilog.ILogger");
-            Assert.NotNull(loggerType);
-            Assert.True(loggerType is UnavailableType);
-            Assert.Equal("Serilog", loggerType.Assembly.Name);
+            public TestObjectProvider(string description)
+            {
+                Description = description;
+            }
+
+            public string Description { get; }
+
+            public IEnumerable<IType> GetObjects(Architecture architecture)
+            {
+                return Enumerable.Empty<IType>();
+            }
+
+            public string FormatDescription(
+                string emptyDescription,
+                string singleDescription,
+                string multipleDescription
+            )
+            {
+                return Description;
+            }
+
+            public override int GetHashCode()
+            {
+                return Description != null ? Description.GetHashCode() : 0;
+            }
         }
     }
 }

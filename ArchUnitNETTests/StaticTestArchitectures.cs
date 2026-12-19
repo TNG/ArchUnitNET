@@ -106,10 +106,12 @@ namespace ArchUnitNETTests
             .LoadAssemblies(typeof(OptimizedAssembly.ClassWithAsyncMethod).Assembly)
             .Build();
 
-        public static readonly Architecture FunctionPointerArchitecture = new ArchLoader()
+        public static readonly Architecture LoaderArchitecture = new ArchLoader()
             .WithoutRuleEvaluationCache()
             .WithoutArchitectureCache()
-            .LoadAssemblies(typeof(FunctionPointerNamespace.ClassWithFunctionPointerField).Assembly)
+            .LoadAssemblies(
+                typeof(LoaderNamespace.FunctionPointers.ClassWithFunctionPointerField).Assembly
+            )
             .Build();
 
         public static readonly Architecture ArchUnitNETTestAssemblyArchitecture = new ArchLoader()
