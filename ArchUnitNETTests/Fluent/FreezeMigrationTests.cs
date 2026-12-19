@@ -328,7 +328,7 @@ namespace ArchUnitNETTests.Fluent
             var architectures = new[]
             {
                 StaticTestArchitectures.FullArchUnitNETArchitecture,
-                StaticTestArchitectures.FunctionPointerArchitecture,
+                StaticTestArchitectures.LoaderArchitecture,
                 StaticTestArchitectures.LoaderTestArchitecture,
             };
             var fullNames = architectures.SelectMany(architecture =>
