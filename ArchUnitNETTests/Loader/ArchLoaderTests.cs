@@ -2,6 +2,7 @@
 extern alias OtherDuplicateFullNameAssemblyAlias;
 
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using ArchUnitNET.Domain;
 using ArchUnitNET.Domain.Extensions;
