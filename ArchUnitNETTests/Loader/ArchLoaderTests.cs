@@ -163,6 +163,22 @@ namespace ArchUnitNETTests.Loader
         }
 
         [Fact]
+        public void ReferencedOnlyAssembliesHaveTheirSimpleName()
+        {
+            var assemblies = ArchUnitNETTestArchitecture
+                .ReferencedTypes.Select(type => type.Assembly)
+                .Where(assembly => assembly.IsOnlyReferenced)
+                .Distinct()
+                .ToList();
+
+            Assert.Contains(assemblies, assembly => assembly.Name == "System.Private.CoreLib");
+            Assert.All(
+                assemblies,
+                assembly => Assert.StartsWith(assembly.Name + ", Version=", assembly.FullName)
+            );
+        }
+
+        [Fact]
         public void MembersOfTypesWithSameFullNameInMultipleAssembliesAreNotShared()
         {
             var types = LoaderTestArchitecture

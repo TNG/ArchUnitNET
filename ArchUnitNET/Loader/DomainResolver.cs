@@ -224,12 +224,10 @@ namespace ArchUnitNET.Loader
 
             var attributes = _metadata.Types.Flags(typeId);
             var currentNamespace = GetOrCreateNamespace(_metadata.Types.OutermostNamespace(typeId));
-            var assemblyFullName = _metadata.Modules.AssemblyFullName(
-                _metadata.Types.ModuleId(typeId)
-            );
+            var moduleId = _metadata.Types.ModuleId(typeId);
             var currentAssembly = GetOrCreateAssembly(
-                assemblyFullName,
-                assemblyFullName,
+                _metadata.Modules.AssemblyName(moduleId),
+                _metadata.Modules.AssemblyFullName(moduleId),
                 true,
                 null
             );
