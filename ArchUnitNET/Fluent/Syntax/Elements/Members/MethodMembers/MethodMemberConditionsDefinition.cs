@@ -199,6 +199,19 @@ namespace ArchUnitNET.Fluent.Syntax.Elements.Members.MethodMembers
 
         //Negations
 
+        public static IOrderedCondition<MethodMember> NotBeConstructor()
+        {
+            return new SimpleCondition<MethodMember>(
+                member => !member.IsConstructor(),
+                "not be constructor",
+                "is a constructor"
+            );
+        }
+
+        // Keeps its original description because frozen rules are stored by description.
+        [Obsolete(
+            "Use NotBeConstructor() instead. This method will be removed in a future release."
+        )]
         public static IOrderedCondition<MethodMember> BeNoConstructor()
         {
             return new SimpleCondition<MethodMember>(

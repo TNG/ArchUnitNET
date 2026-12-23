@@ -122,6 +122,18 @@ namespace ArchUnitNET.Fluent.Syntax.Elements.Members.MethodMembers
 
         //Negations
 
+        public static IPredicate<MethodMember> AreNotConstructors()
+        {
+            return new SimplePredicate<MethodMember>(
+                member => !member.IsConstructor(),
+                "are not constructors"
+            );
+        }
+
+        // Keeps its original description because frozen rules are stored by description.
+        [Obsolete(
+            "Use AreNotConstructors() instead. This method will be removed in a future release."
+        )]
         public static IPredicate<MethodMember> AreNoConstructors()
         {
             return new SimplePredicate<MethodMember>(

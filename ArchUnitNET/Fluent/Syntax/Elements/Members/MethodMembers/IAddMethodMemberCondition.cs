@@ -34,7 +34,13 @@ namespace ArchUnitNET.Fluent.Syntax.Elements.Members.MethodMembers
 
         //Negations
 
+        TNextElement NotBeConstructor();
+
+        [Obsolete(
+            "Use NotBeConstructor() instead. This method will be removed in a future release."
+        )]
         TNextElement BeNoConstructor();
+
         TNextElement NotBeVirtual();
 
         TNextElement NotBeCalledBy();

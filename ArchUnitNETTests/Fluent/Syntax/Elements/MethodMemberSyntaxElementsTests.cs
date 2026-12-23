@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
 using ArchUnitNET.Domain;
 using ArchUnitNET.Domain.Exceptions;
@@ -44,7 +45,7 @@ namespace ArchUnitNETTests.Fluent.Syntax.Elements
         }
 
         [Fact]
-        public async Task BeNoConstructorTest()
+        public async Task NotBeConstructorTest()
         {
             var helper = new MethodMemberAssemblyTestHelper();
 
@@ -52,25 +53,49 @@ namespace ArchUnitNETTests.Fluent.Syntax.Elements
             var should = MethodMembers().That().Are(helper.VirtualMethod).Should();
 
             helper.AddSnapshotSubHeader("Conditions");
-            should.BeNoConstructor().AssertNoViolations(helper);
+            should.NotBeConstructor().AssertNoViolations(helper);
 
             helper.AddSnapshotSubHeader("Predicates");
-            should.Be(MethodMembers().That().AreNoConstructors()).AssertNoViolations(helper);
+            should.Be(MethodMembers().That().AreNotConstructors()).AssertNoViolations(helper);
 
             helper.AddSnapshotHeader("Violations");
             should = MethodMembers().That().Are(helper.ClassWithVirtualMethodConstructor).Should();
 
             helper.AddSnapshotSubHeader("Conditions");
-            should.BeNoConstructor().AssertOnlyViolations(helper);
+            should.NotBeConstructor().AssertOnlyViolations(helper);
 
             helper.AddSnapshotSubHeader("Predicates");
-            should.Be(MethodMembers().That().AreNoConstructors()).AssertOnlyViolations(helper);
+            should.Be(MethodMembers().That().AreNotConstructors()).AssertOnlyViolations(helper);
 
             helper.AddSnapshotHeader("Multiple inputs");
-            MethodMembers().That().Are(helper.VirtualMethod, helper.NonVirtualMethod).Should().BeNoConstructor().AssertNoViolations(helper);
-            MethodMembers().That().Are(helper.VirtualMethod, helper.ClassWithVirtualMethodConstructor).Should().BeNoConstructor().AssertAnyViolations(helper);
+            MethodMembers().That().Are(helper.VirtualMethod, helper.NonVirtualMethod).Should().NotBeConstructor().AssertNoViolations(helper);
+            MethodMembers().That().Are(helper.VirtualMethod, helper.ClassWithVirtualMethodConstructor).Should().NotBeConstructor().AssertAnyViolations(helper);
 
             await helper.AssertSnapshotMatches();
+        }
+
+        [Fact]
+        public void ObsoleteNoConstructorMethodsKeepBehaviorAndDescription()
+        {
+            var helper = new MethodMemberAssemblyTestHelper();
+            var method = MethodMembers().That().Are(helper.VirtualMethod);
+            var constructor = MethodMembers().That().Are(helper.ClassWithVirtualMethodConstructor);
+
+#pragma warning disable CS0618 // Type or member is obsolete
+            var predicate = MethodMembers().That().AreNoConstructors();
+            var methodRule = method.Should().BeNoConstructor();
+            var constructorRule = constructor.Should().BeNoConstructor();
+#pragma warning restore CS0618
+
+            var selected = predicate.GetObjects(helper.Architecture).ToList();
+            Assert.Contains(helper.VirtualMethod, selected);
+            Assert.DoesNotContain(helper.ClassWithVirtualMethodConstructor, selected);
+            Assert.True(methodRule.HasNoViolations(helper.Architecture));
+            Assert.False(constructorRule.HasNoViolations(helper.Architecture));
+
+            // Frozen rules are stored by description, so these must not change.
+            Assert.EndsWith("are no constructors", predicate.Description);
+            Assert.EndsWith("should be no constructor", methodRule.Description);
         }
 
         [Fact]
