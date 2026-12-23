@@ -41,6 +41,9 @@ namespace ArchUnitNET.Fluent.Syntax.Elements.Members.MethodMembers
 
         //Negations
 
+        public TNextElement AreNotConstructors() => CreateNextElement(MethodMemberPredicatesDefinition.AreNotConstructors());
+
+        [Obsolete("Use AreNotConstructors() instead. This method will be removed in a future release.")]
         public TNextElement AreNoConstructors() => CreateNextElement(MethodMemberPredicatesDefinition.AreNoConstructors());
 
         public TNextElement AreNotVirtual() => CreateNextElement(MethodMemberPredicatesDefinition.AreNotVirtual());

@@ -22,7 +22,7 @@
         //Negations
 
 
-        TRuleTypeConjunction AreNoConstructors();
+        TRuleTypeConjunction AreNotConstructors();
         TRuleTypeConjunction AreNotVirtual();
         TRuleTypeConjunction AreNotCalledBy(string pattern, bool useRegularExpressions = false);
         TRuleTypeConjunction AreNotCalledBy(IEnumerable<string> patterns, bool useRegularExpressions = false);
